@@ -2,6 +2,7 @@
 
 > [!NOTE]
 > В разработке этого проекта активно использовался ИИ. Исходный код полностью открыт — перед использованием вы можете проверить его и собрать приложение самостоятельно по инструкции ниже.
+
 > [!NOTE]
 > This project was developed with extensive use of AI tools. The source code is fully open, so you can review it and build the app from source using the instructions below.
 
