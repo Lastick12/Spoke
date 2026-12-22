@@ -26,7 +26,7 @@
 
 ## Быстрый старт
 
-[Скачать последний релиз](https://github.com/vlvladim82-source/Spoke/releases/latest)
+[Скачать последний релиз](https://github.com/Lastick12/Spoke/releases/latest)
 
 Установите полные сборки клиента и сервера 1.7.2 в новые папки. Патч не обновляет Electron. Для встроенного сервера достаточно Spoke-Client-1.7.2-win-x64.zip. Раздайте новые приглашения. Сверьте архивы с SHA256SUMS.txt.
 
