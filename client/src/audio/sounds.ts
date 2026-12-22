@@ -1,10 +1,23 @@
-type CueType = 'join' | 'leave' | 'mute' | 'unmute' | 'deafen' | 'undeafen' | 'stream';
+import type { NotificationCue } from '../types';
+
+type CueType = NotificationCue | 'mute' | 'unmute' | 'deafen' | 'undeafen';
 
 let cueCtx: AudioContext | null = null;
 let enabled = true;
+let doNotDisturb = false;
+let customSounds: Partial<Record<NotificationCue, string>> = {};
+const audioCache = new Map<string, HTMLAudioElement>();
 
 export function setSoundsEnabled(value: boolean): void {
   enabled = value;
+}
+
+export function setDoNotDisturb(value: boolean): void {
+  doNotDisturb = value;
+}
+
+export function setCustomSounds(value: Partial<Record<NotificationCue, string>>): void {
+  customSounds = value;
 }
 
 function getContext(): AudioContext | null {
@@ -40,6 +53,20 @@ function playTone(
 }
 
 export function playCue(cue: CueType): void {
+  if (!enabled || (doNotDisturb && (cue === 'join' || cue === 'leave' || cue === 'stream'))) return;
+  const custom = customSounds[cue as NotificationCue];
+  if (custom) {
+    let audio = audioCache.get(custom);
+    if (!audio) {
+      audio = new Audio(custom);
+      audio.preload = 'auto';
+      audioCache.set(custom, audio);
+    }
+    audio.currentTime = 0;
+    audio.volume = 0.65;
+    void audio.play().catch(() => undefined);
+    return;
+  }
   const ctx = getContext();
   if (!ctx) return;
 

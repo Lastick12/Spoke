@@ -24,6 +24,16 @@ export interface Restriction {
   identity: string; name: string; role: Role; ip?: string;
   banned?: boolean; mic?: boolean; screen?: boolean;
 }
+export type PresenceStatus = 'online' | 'away' | 'dnd' | 'invisible';
+export interface StoredProfile {
+  about?: string;
+  customStatus?: string;
+  status?: PresenceStatus;
+  avatarColor?: string;
+  avatar?: string;
+  animatedAvatar?: string;
+  banner?: string;
+}
 export interface ServerConfig {
   ownerId?: string;
   ownerStyle: Badge;
@@ -35,6 +45,8 @@ export interface ServerConfig {
   history: { time: number; actor: Role; action: string; target: string }[];
   expired?: string[];
   serverName: string;
+  serverIcon?: string;
+  profiles: Record<string, StoredProfile>;
   password: string;
   owner: string;
   admin: string;
@@ -96,6 +108,8 @@ export function loadOrCreateConfig(baseDir: string) {
     days: parsed.days === 0 || parsed.days === 30 ? parsed.days : 7,
     restrictions: parsed.restrictions ?? [], history: parsed.history ?? [], expired: keys?.expired,
     serverName: parsed.serverName || 'Голосовой сервер',
+    serverIcon: parsed.serverIcon,
+    profiles: parsed.profiles ?? {},
     bindIp: parsed.bindIp || 'auto',
     apiPort: parsed.apiPort || 7890,
     livekitPort: parsed.livekitPort || 7880,
@@ -123,8 +137,13 @@ export function saveConfig(configPath: string, config: ServerConfig) {
   const old = cache.get(config);
   const blob = old?.snapshot === snapshot ? old.blob : protect(keys);
   cache.set(config, { snapshot, blob });
-  const tmp = configPath + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ ...settings, protectedSecrets: blob }, null, 2),
-    { mode: 0o600, flush: true, flag: 'wx' });
-  fs.renameSync(tmp, configPath);
+  const tmp = configPath + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ ...settings, protectedSecrets: blob }, null, 2),
+      { mode: 0o600, flush: true, flag: 'wx' });
+    fs.renameSync(tmp, configPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
 }

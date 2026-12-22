@@ -4,6 +4,8 @@ import type {Badge} from '../types';
 import { X, Trash2 } from 'lucide-react';
 import { Dialog } from './Dialog';
 import { post, ServerError } from '../network/endpoints';
+import { AssetImage } from './Avatar';
+import { encodedDataUrl, resizeWebP } from '../imageAssets';
 import type { ParticipantPresence, ServerSession, RoomInfo } from '../types';
 import './management.css';
 
@@ -44,8 +46,19 @@ function NameForm({ value, save, max = 32, busy, add }: {
   </form>;
 }
 
-export function Management({ session, rooms, identity, serverName, onClose, rotated, initialBan, badges,rank,can,initialTab,focusRoom,remove,owner }: {
-  owner:Badge;
+function ServerIconSettings({session,token,run,busy}:{session:ServerSession;token?:string;busy:boolean;run:(cmd:Command)=>Promise<boolean>}){
+ const [draft,setDraft]=useState<string>();
+ const [error,setError]=useState('');
+ return <div className="server-icon-settings"><div className="server-icon-preview">{draft?<img src={encodedDataUrl(draft)} alt=""/>:<AssetImage session={session} token={token} fallback={null}/>}</div>
+ <div><strong>Иконка сервера</strong><p>Квадратное изображение, до 20 КБ после сжатия.</p><div className="manage-line">
+ <label className="btn-ghost file-button">Выбрать<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={async e=>{const file=e.target.files?.[0];if(file){try{setDraft((await resizeWebP(file,128,128,20*1024)).base64);setError('')}catch(err){setError(err instanceof Error?err.message:'Не удалось обработать изображение.')}}e.target.value=''}}/></label>
+ {draft!==undefined&&<button className="btn-primary" disabled={busy} onClick={async()=>{if(await run({action:'serverIcon',icon:draft}))setDraft(undefined)}}>Сохранить</button>}
+ {(token||draft)&&<button className="btn-ghost" disabled={busy} onClick={async()=>{if(await run({action:'serverIcon',icon:''}))setDraft(undefined)}}>Убрать</button>}
+ </div>{error&&<p className="mod-danger">{error}</p>}</div></div>;
+}
+
+export function Management({ session, rooms, identity, serverName, serverIcon, onClose, rotated, initialBan, badges,rank,can,initialTab,focusRoom,remove,owner }: {
+  owner:Badge; serverIcon?:string;
   session: ServerSession; rooms: RoomInfo[]; identity: string; serverName: string;
   onClose: () => void; rotated: (password: string, mediaKey: string) => Promise<void>;
   initialBan?: Person; badges:Badge[];rank:number;can:(k:string)=>boolean;initialTab:number;focusRoom?:string;remove?:RoomInfo;
@@ -105,6 +118,7 @@ export function Management({ session, rooms, identity, serverName, onClose, rota
             <button className="btn-danger" disabled={busy} onClick={() => run(confirm.cmd)}>{confirm.title}</button></div>
         </> : !info ? !error && 'Загрузка…' : <>
           {tab === 0 && <><h3>Название сервера</h3><NameForm value={serverName} max={48} busy={busy} save={name => run({ action: 'rename', name })}/>
+            <ServerIconSettings session={session} token={serverIcon} busy={busy} run={run}/>
             <p>Ваши права · {rank<0?owner.name:badges[rank]?.name}</p></>}
           {tab === 1 && <>
             {rooms.slice().sort((a,b)=>Number(b.id===focusRoom)-Number(a.id===focusRoom)).map(r => <section key={r.id}><div className="manage-line"><NameForm busy={busy} value={r.name} save={name => run({ action: 'room', room: r.id, name })}/>
@@ -119,7 +133,7 @@ export function Management({ session, rooms, identity, serverName, onClose, rota
             {rank===-1 && <button className="btn-ghost mod-danger" disabled={busy}
               onClick={() => ask({ cmd: { action: 'rotate' }, title: 'Заменить приглашения', text: 'Все участники отключатся. Ключ шифрования изменится. Для повторного входа раздайте новые ссылки.' })}>Заменить приглашения…</button>}
           </>}
-          {tab===5&&<Roles owner={owner} badges={badges} rank={rank} can={can} run={c=>run(c as Command)}/>}
+          {tab===5&&<Roles session={session} owner={owner} badges={badges} rank={rank} can={can} run={c=>run(c as Command)}/>}
           {(tab === 3||tab===6) && <fieldset disabled={busy}>
             {[...people.values()].filter(p=>tab===6?p.banned||p.mic||p.screen:!p.banned).map(p => <section key={p.identity}>
               <strong>{p.name}</strong> <small>{p.identity.slice(0,8)}</small> · {p.role==='owner'?owner.name:badges[p.rank??-1]?.name||'Участник'}{p.identity === identity && ' · Вы'}

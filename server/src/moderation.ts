@@ -18,7 +18,8 @@ export function moderation(config: ServerConfig) {
     return r && !superior(role, r.role) ? r : undefined;
   }
   function blocked(identity: string, ip: string, role: Role) {
-    return config.restrictions.some(r => r.banned && (r.identity === identity || r.ip === ip && !rules(config)(identity,role).admin) && !superior(role, r.role));
+    if (role === 'owner') return false;
+    return config.restrictions.some(r => r.banned && ((identity !== '' && r.identity === identity) || r.ip === ip && !rules(config)(identity,role).admin) && !superior(role, r.role));
   }
   function permissions(r?: Pick<Restriction,"mic"|"screen">) {
     const canPublishSources = [
@@ -38,7 +39,7 @@ export function moderation(config: ServerConfig) {
     const claims = await verifier.verify(raw);
     const room = claims.video?.room;
     if (!room || !claims.sub || !claims.video?.roomJoin) return false;
-    if (room.startsWith('probe-') && !claims.metadata) return /^probe-(source|sink)$/.test(claims.sub);
+    if (room.startsWith('probe-') && !claims.metadata) return /^probe-(source|sink)$/.test(claims.sub) && !blocked('', ip, 'guest');
     const ticket = tickets.get(claims.sub);
     return ticket && ticket.id === claims.metadata && !blocked(claims.sub, ip, ticket.role)
       && config.rooms.some(r => r.id === room);

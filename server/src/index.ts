@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import { moderation, superior } from './moderation.js';
-import { digest, expiry, type Role, type Restriction } from './config.js';
+import { digest, expiry, type PresenceStatus, type Role, type Restriction, type StoredProfile } from './config.js';
+import { readAsset, saveAsset, sweepAssets } from './assets.js';
 import {rules,rights} from './roles.js';
 import { randomUUID, timingSafeEqual, randomBytes, createPublicKey, verify, createHash } from 'node:crypto';
 import { createServer, isIPv4 } from 'node:net';
@@ -79,13 +80,13 @@ function parseCliArgs(argv: string[]): {
   return result;
 }
 
-function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+function readJsonBody<T>(req: IncomingMessage, limit = 64 * 1024): Promise<T> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 64 * 1024) {
+      if (size > limit) {
         reject(new Error('Body too large'));
         req.destroy();
         return;
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.7.2',
+    version: '1.8.0',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -256,11 +257,16 @@ async function main(): Promise<void> {
     if(remove.size)await mod.enforce(remove,true);
     if(update.size)await mod.enforce(update,false,limits);
   }
-  function people() {
-    return Array.from(sessions.values()).map(s => {
+  function people(viewer?: ClientSession) {
+    return Array.from(sessions.values()).filter(s => {
+      if (config.profiles[s.state.identity]?.status !== 'invisible') return true;
+      return s === viewer || Boolean(viewer?.state.roomId && viewer.state.roomId === s.state.roomId);
+    }).map(s => {
       const r = limits(s.state.identity,s.role);
       const p=policy(s.state.identity,s.role);
-      return { ...s.state, badges:p.ids,rank:p.rank,role: s.role, mic: !!r?.mic, screen: !!r?.screen,
+      const profile=config.profiles[s.state.identity] || {};
+      return { ...s.state, ...profile, avatarColor:profile.avatarColor ?? s.state.avatarColor,
+        status:profile.status || 'online', badges:p.ids,rank:p.rank,role: s.role, mic: !!r?.mic, screen: !!r?.screen,
         muted: !!r?.mic || s.state.muted, streaming: !r?.screen && s.state.streaming };
     });
   }
@@ -272,16 +278,15 @@ async function main(): Promise<void> {
   }
 
   function broadcastState(): void {
-    const users=people();
-    const payload = JSON.stringify({ users,badges:config.badges,ownerStyle:config.ownerStyle,categories:config.categories,
-      type: 'state', startedAt,
-      serverName: config.serverName,
-      rooms: getRoomsSnapshot(users),
-      onlineCount: sessions.size, expires: config.expires,
-    });
     for (const session of sessions.values()) {
       if (session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(payload);
+        const users=people(session);
+        session.ws.send(JSON.stringify({ users,badges:config.badges,ownerStyle:config.ownerStyle,categories:config.categories,
+          type: 'state', startedAt,
+          serverName: config.serverName, serverIcon:config.serverIcon,
+          rooms: getRoomsSnapshot(users),
+          onlineCount: users.length, expires: config.expires,
+        }));
         const r = limits(session.state.identity, session.role);
         const flags = JSON.stringify({ type: 'limits', mic: !!r?.mic, screen: !!r?.screen });
         if (flags !== session.lastLimits && (session.lastLimits || r?.mic || r?.screen)) {
@@ -294,9 +299,32 @@ async function main(): Promise<void> {
 
   // Brute-force protection (5 failed attempts -> 5 minute block per IP)
   const failedAuthMap = new Map<string, { count: number; blockedUntil: number; firstAt: number }>();
+  const voiceCheckMap = new Map<string, { count: number; resetAt: number }>();
+  const wsIpCount = new Map<string, number>();
 
   function getRemoteIp(req: IncomingMessage): string {
     return (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+  }
+
+  function sameSecret(value: unknown, expected: string): boolean {
+    if (typeof value !== 'string' || !value || value.length > 256) return false;
+    return timingSafeEqual(digest(value), digest(expected));
+  }
+
+  function isVoiceCheckLimited(ip: string): boolean {
+    if (ip === '127.0.0.1' || ip === '::1') return false;
+    const now = Date.now();
+    const rec = voiceCheckMap.get(ip);
+    if (!rec || now >= rec.resetAt) {
+      if (voiceCheckMap.size >= 2000) {
+        const oldest = voiceCheckMap.keys().next().value;
+        if (oldest) voiceCheckMap.delete(oldest);
+      }
+      voiceCheckMap.set(ip, { count: 1, resetAt: now + 60_000 });
+      return false;
+    }
+    rec.count += 1;
+    return rec.count > 10;
   }
 
   function isRateLimited(ip: string): boolean {
@@ -317,6 +345,10 @@ async function main(): Promise<void> {
     const now = Date.now();
     const rec = failedAuthMap.get(ip);
     if (!rec || now - rec.firstAt > 5 * 60 * 1000) {
+      if (!rec && failedAuthMap.size >= 2000) {
+        const oldest = failedAuthMap.keys().next().value;
+        if (oldest) failedAuthMap.delete(oldest);
+      }
       failedAuthMap.set(ip, { count: 1, blockedUntil: 0, firstAt: now });
       return;
     }
@@ -373,17 +405,18 @@ async function main(): Promise<void> {
   }
   async function manage(req: IncomingMessage, res: ServerResponse) {
     const b = await readJsonBody<{ password?: string; action: string; identity?: string; name?: string;
-      code?:string;category?:string;ticket?:string;badge?:string;rights?:string[];color?:string;separate?:boolean;before?:string;allowed?:string[];limit?:number;
+      code?:string;category?:string;ticket?:string;badge?:string;rights?:string[];color?:string;separate?:boolean;before?:string;allowed?:string[];limit?:number;icon?:string;
       room?: string; days?: 0 | 7 | 30; enabled?: boolean; blockIp?: boolean }>(req);
-    const caller=[...sessions.values()].find(s=>s.ticket===b.ticket&&s.ip===getRemoteIp(req)&&s.ws.readyState===WebSocket.OPEN);
+    const ip = getRemoteIp(req);
+    const caller=[...sessions.values()].find(s=>sameSecret(b.ticket,s.ticket)&&s.ip===ip&&s.ws.readyState===WebSocket.OPEN);
     const actor=caller?.role;
     const fail = (error: string, status = 400) => sendJson(res, status, { ok: false, error });
-    if(!caller||!actor)return fail('Войдите на сервер.',403);
+    if(!caller||!actor){recordAuthFailure(ip);return fail('Войдите на сервер.',403);}
     const access=policy(caller.state.identity,actor);
-    const needed:Record<string,string>={category:'rooms',rename:'server',badge:'roles',assign:'roles',dropBadge:'roles',sortBadge:'roles',room:'rooms',create:'rooms',delete:'rooms',access:'rooms',sort:'rooms',days:'invites',rotate:'invites',unban:'ban'};
+    const needed:Record<string,string>={category:'rooms',rename:'server',serverIcon:'server',badge:'roles',assign:'roles',dropBadge:'roles',sortBadge:'roles',room:'rooms',create:'rooms',delete:'rooms',access:'rooms',sort:'rooms',days:'invites',rotate:'invites',unban:'ban'};
     if(b.action!=='list'&&!access.can(needed[b.action]||b.action))return fail('Недостаточно прав.',403);
     const snapshot = () => sendJson(res, 200, { ok: true, days: config.days, expires: config.expires,
-      history: access.can('journal')?config.history:[], people:people(),
+      history: access.can('journal')?config.history:[], people:people(caller),
       restrictions: (access.can("ban")||access.can("mic")||access.can("screen")?config.restrictions:[]).map(({ ip, ...r }) => ({ ...r, rank:policy(r.identity,r.role).rank, blockIp: !!ip })) });
     if (b.action === 'list') return snapshot();
     if (busy) return fail('Дождитесь завершения предыдущего действия.', 409);
@@ -391,9 +424,14 @@ async function main(): Promise<void> {
     try {
       const name = typeof b.name === 'string' ? b.name.trim() : '';
       const id = b.identity || '';
-      if(b.action==='ownerStyle'){
+      if(b.action==='serverIcon'){
+        if(typeof b.icon!=='string')return fail('Выберите изображение.');
+        config.serverIcon=b.icon===''?undefined:saveAsset(baseDir,'server',b.icon);
+        log(actor,'Изменена иконка сервера',config.serverName);
+      }else if(b.action==='ownerStyle'){
         if(actor!=='owner'||!name||name.length>32||typeof b.color!=='string'||!/^#[\da-f]{6}$/i.test(b.color))return fail('Проверьте права, имя и цвет.',403);
-        config.ownerStyle={id:'owner',name,color:b.color,separate:b.separate===true,rights:[]};
+        config.ownerStyle={id:'owner',name,color:b.color,separate:b.separate===true,rights:[],
+          icon:b.icon===undefined?config.ownerStyle.icon:b.icon===''?undefined:saveAsset(baseDir,'role',b.icon)};
         log(actor,'Изменена роль владельца',name);
       }else if(b.action==='prepareTransfer'||b.action==='transfer'){
         const target=sessions.get(id);
@@ -404,7 +442,7 @@ async function main(): Promise<void> {
         }
         const check=caller.transfer;
         delete caller.transfer;
-        if(!check||check.id!==id||check.code!==b.code||check.until<Date.now())return fail('Подтвердите передачу заново.',403);
+        if(!check||check.id!==id||!sameSecret(b.code,check.code)||check.until<Date.now())return fail('Подтвердите передачу заново.',403);
         const next={...config,ownerId:id,owner:randomBytes(32).toString('base64url'),
           restrictions:config.restrictions.filter(r=>r.identity!==id),
           history:[{time:Date.now(),actor,action:'Передано владение',target:target.state.name+' · '+id.slice(0,8)},...config.history].slice(0,100)};
@@ -444,7 +482,8 @@ async function main(): Promise<void> {
           if(!name||name.length>32||!Array.isArray(b.rights)||b.rights.some(p=>!rights.includes(p)||!access.can(p))||
              (b.color && !/^#[a-fA-F0-9]{6}$/.test(b.color)) || (!item && config.badges.length>=32)) return fail('Проверьте название и права.');
           if(actor!=='owner' && (item?.id==='all'||item?.rights.some(p=>!access.can(p)))) return fail('Недостаточно прав.',403);
-          const next={id:item?.id||randomUUID(),name,color:b.color||'',separate:b.separate===true,rights:[...new Set(b.rights)]};
+          const next={id:item?.id||randomUUID(),name,color:b.color||'',separate:b.separate===true,rights:[...new Set(b.rights)],
+            icon:b.icon===undefined?item?.icon:b.icon===''?undefined:saveAsset(baseDir,'role',b.icon)};
           if(item) config.badges[pos]=next; else config.badges.splice(-1,0,next);
           log(actor,'Настройки роли',name);
         } else {
@@ -578,9 +617,49 @@ async function main(): Promise<void> {
           catch { broadcastState(); return fail('Не удалось применить действие в голосовой комнате. Повторите попытку.', 503); }
         }
       }
+      sweepAssets(baseDir,config);
       broadcastState();
       snapshot();
+    } catch(err) {
+      fail(err instanceof Error ? err.message : 'Не удалось сохранить изменения.');
     } finally { busy = false; }
+  }
+
+  async function updateProfile(req: IncomingMessage, res: ServerResponse) {
+    const b = await readJsonBody<{ticket?:string;identity?:string;about?:string;customStatus?:string;
+      status?:PresenceStatus;avatarColor?:string;avatar?:string;animatedAvatar?:string;banner?:string}>(req, 2 * 1024 * 1024);
+    const ip = getRemoteIp(req);
+    const caller=[...sessions.values()].find(s=>sameSecret(b.ticket,s.ticket)&&s.ip===ip&&s.ws.readyState===WebSocket.OPEN);
+    if(!caller){recordAuthFailure(ip);return sendJson(res,403,{ok:false,error:'Войдите на сервер.'});}
+    if(b.identity&&b.identity!==caller.state.identity)return sendJson(res,403,{ok:false,error:'Можно изменить только свой профиль.'});
+    const id=caller.state.identity;
+    const previous=config.profiles[id]||{};
+    try {
+      for(const [key,max] of [['about',190],['customStatus',64]] as const){
+        if(b[key]!==undefined&&(typeof b[key]!=='string'||b[key]!.length>max))throw new Error(`Поле профиля должно быть короче ${max+1} символов.`);
+      }
+      if(b.status!==undefined&&!['online','away','dnd','invisible'].includes(b.status))throw new Error('Неизвестный статус.');
+      if(b.avatarColor!==undefined&&b.avatarColor!==''&&!/^#[0-9a-fA-F]{6}$/.test(b.avatarColor))throw new Error('Некорректный цвет аватара.');
+      const next:StoredProfile={...previous};
+      if(b.about!==undefined){const value=b.about.trim();if(value)next.about=value;else delete next.about;}
+      if(b.customStatus!==undefined){const value=b.customStatus.trim();if(value)next.customStatus=value;else delete next.customStatus;}
+      if(b.status!==undefined){if(b.status==='online')delete next.status;else next.status=b.status;}
+      if(b.avatarColor!==undefined){if(b.avatarColor)next.avatarColor=b.avatarColor;else delete next.avatarColor;caller.state.avatarColor=b.avatarColor||null;}
+      for(const [field,kind] of [['avatar','avatar'],['animatedAvatar','gif'],['banner','banner']] as const){
+        const value=b[field];
+        if(value===undefined)continue;
+        if(typeof value!=='string')throw new Error('Некорректное изображение.');
+        if(value==='')delete next[field];else next[field]=saveAsset(baseDir,kind,value);
+      }
+      if(Object.keys(next).length)config.profiles[id]=next;else delete config.profiles[id];
+      saveConfig(configPath,config);
+      sweepAssets(baseDir,config);
+      broadcastState();
+      sendJson(res,200,{ok:true,profile:next});
+    }catch(err){
+      sweepAssets(baseDir,config);
+      sendJson(res,400,{ok:false,error:err instanceof Error?err.message:'Не удалось сохранить профиль.'});
+    }
   }
 
   const { httpServer, listener } = createEndpoints(security, async (req, res) => {
@@ -595,12 +674,21 @@ async function main(): Promise<void> {
 
     try {
       const url = new URL(req.url || '/', 'https://localhost');
-      if (req.method === 'GET' && isSignalPath(url.pathname, false)) {
-        relayValidation(req, res, config.livekitPort);
+      const reqIp = getRemoteIp(req);
+      if (url.pathname !== '/api/health' && url.pathname !== '/api/ping' && isRateLimited(reqIp)) {
+        sendJson(res, 429, { ok: false, error: 'Слишком много попыток. Подождите 5 минут.' });
         return;
       }
-      if (url.pathname !== '/api/health' && url.pathname !== '/api/ping' && isRateLimited(getRemoteIp(req))) {
-        sendJson(res, 429, { ok: false, error: 'Слишком много попыток. Подождите 5 минут.' });
+      if (req.method === 'GET' && isSignalPath(url.pathname, false)) {
+        const raw = url.searchParams.get('access_token') || req.headers.authorization?.replace(/^Bearer /i, '') || '';
+        const dup = url.searchParams.getAll('access_token').length > 1 || (Boolean(req.headers.authorization) && url.searchParams.has('access_token'));
+        const ok = !dup && await mod.accept(raw, reqIp).catch(() => false);
+        if (!ok) {
+          recordAuthFailure(reqIp);
+          sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
+        relayValidation(req, res, config.livekitPort);
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -610,7 +698,7 @@ async function main(): Promise<void> {
           ...capabilities,
           mediaReady: livekit.online(),
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-          onlineCount: sessions.size,
+          onlineCount: [...sessions.values()].filter(s=>config.profiles[s.state.identity]?.status!=='invisible').length,
         });
         return;
       }
@@ -667,6 +755,33 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname.startsWith('/api/asset/')) {
+        if (!isAuthorized(req)) {
+          sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
+        let assetToken: string;
+        try {
+          assetToken = decodeURIComponent(url.pathname.slice('/api/asset/'.length));
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'Некорректный адрес изображения.' });
+          return;
+        }
+        const asset = readAsset(baseDir, assetToken);
+        if(!asset){sendJson(res,404,{ok:false,error:'Изображение не найдено.'});return;}
+        res.writeHead(200,{
+          'Content-Type':asset.type,'Content-Length':asset.size,
+          'Cache-Control':'private, max-age=31536000, immutable',
+          'X-Content-Type-Options':'nosniff','Access-Control-Allow-Origin':'vcapp://app',
+        });
+        fs.createReadStream(asset.file).pipe(res);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/profile') {
+        await updateProfile(req,res);
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/manage') {
         await manage(req, res);
         return;
@@ -712,9 +827,22 @@ async function main(): Promise<void> {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/voice-check') {
+        const ip = getRemoteIp(req);
+        if (isVoiceCheckLimited(ip)) {
+          sendJson(res, 429, { ok: false, error: 'Слишком много проверок. Повторите через минуту.' });
+          return;
+        }
         const { password } = await readJsonBody<{ password?: string }>(req);
+        if (expired(req.headers['x-vc-password'] ?? password)) {
+          sendJson(res, 403, { ok: false, error: 'Срок приглашения истёк.' });
+          return;
+        }
         if (!isAuthorized(req, password)) {
           sendJson(res, 401, { ok: false, error: 'Неверный пароль сервера' });
+          return;
+        }
+        if (mod.blocked('', ip, 'guest')) {
+          sendJson(res, 403, { ok: false, error: 'Вход с этого адреса запрещён.' });
           return;
         }
         // Two short-lived participants in an isolated room. No real microphone or other users.
@@ -771,7 +899,7 @@ async function main(): Promise<void> {
         const role = config.ownerId===identity?'owner':roleOf(req.headers['x-vc-password'] ?? body.password)!;
         const current = sessions.get(identity);
         const dest=config.rooms.find(r=>r.id===roomId);
-        if (!current||current.ticket!==body.ticket||!dest||!admit(current,dest)){
+        if (!current||!sameSecret(body.ticket,current.ticket)||!dest||!admit(current,dest)){
           sendJson(res,403,{ok:false,error:'Нет доступа к комнате или все места заняты.'});return;
         }
         if (identity.length > 80 || mod.blocked(identity, ip, role) ||
@@ -815,7 +943,16 @@ async function main(): Promise<void> {
 
       sendJson(res, 404, { ok: false, error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Internal error' });
+      if (err instanceof Error && err.message === 'Body too large') {
+        sendJson(res, 413, { ok: false, error: 'Слишком большой запрос.' });
+        return;
+      }
+      if (err instanceof Error && err.message === 'Invalid JSON') {
+        sendJson(res, 400, { ok: false, error: 'Некорректный формат запроса.' });
+        return;
+      }
+      console.error('[HTTP] Internal error:', err);
+      sendJson(res, 500, { ok: false, error: 'Внутренняя ошибка сервера.' });
     }
   });
 
@@ -823,19 +960,23 @@ async function main(): Promise<void> {
   httpServer.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     const route = req.url?.split('?')[0] ?? '';
-    if (req.method !== 'GET' || (req.headers.origin && req.headers.origin !== 'vcapp://app')) return socket.destroy();
+    const ip = getRemoteIp(req);
+    if (req.method !== 'GET' || (req.headers.origin && req.headers.origin !== 'vcapp://app') || isRateLimited(ip)) return socket.destroy();
     if (isSignalPath(route, true)) {
-      const url = new URL('https://localhost' + req.url);
+      let url: URL;
+      try { url = new URL('https://localhost' + req.url); } catch { return socket.destroy(); }
       const raw = url.searchParams.get('access_token') || req.headers.authorization?.replace(/^Bearer /i, '') || '';
       const gate = mod;
       if (url.searchParams.getAll('access_token').length > 1 || (req.headers.authorization && url.searchParams.has('access_token'))) return socket.destroy();
-      void gate.accept(raw, getRemoteIp(req)).then(ok => {
+      void gate.accept(raw, ip).then(ok => {
         if (ok && gate === mod && !socket.destroyed) relaySignal(req, socket, head, config.livekitPort);
         else socket.destroy();
       }).catch(() => socket.destroy());
       return;
     }
     if (route !== '/ws') return socket.destroy();
+    const isLocal = ip === '127.0.0.1' || ip === '::1';
+    if (wss.clients.size >= 64 || (!isLocal && (wsIpCount.get(ip) ?? 0) >= 8)) return socket.destroy();
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
   });
 
@@ -852,10 +993,22 @@ async function main(): Promise<void> {
     for (const [ip, rec] of failedAuthMap) {
       if (now > rec.blockedUntil && now - rec.firstAt > 300_000) failedAuthMap.delete(ip);
     }
+    for (const [ip, rec] of voiceCheckMap) {
+      if (now >= rec.resetAt) voiceCheckMap.delete(ip);
+    }
   }, 15_000);
 
   wss.on('connection', (ws, req) => {
     const ip = getRemoteIp(req);
+    const isLocal = ip === '127.0.0.1' || ip === '::1';
+    if (!isLocal) {
+      wsIpCount.set(ip, (wsIpCount.get(ip) ?? 0) + 1);
+      ws.once('close', () => {
+        const next = (wsIpCount.get(ip) ?? 1) - 1;
+        if (next <= 0) wsIpCount.delete(ip);
+        else wsIpCount.set(ip, next);
+      });
+    }
     if (isRateLimited(ip)) {
       ws.close(4029, 'Rate limited');
       return;
@@ -922,6 +1075,9 @@ async function main(): Promise<void> {
     console.log(`[Lobby] Подключился: ${name} (${identity})`);
     broadcastState();
 
+    let presenceWindow = Date.now();
+    let presenceCount = 0;
+
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString('utf8')) as {
@@ -943,6 +1099,14 @@ async function main(): Promise<void> {
         }
 
         if (msg.type === 'presence') {
+          const now = Date.now();
+          if (now - presenceWindow >= 1000) {
+            presenceWindow = now;
+            presenceCount = 1;
+          } else {
+            presenceCount += 1;
+            if (presenceCount > 25) return;
+          }
           const prevRoom = session.state.roomId;
           const prevStream = session.state.streaming;
 
@@ -1020,7 +1184,7 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.7.2 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.8.0 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
   console.log(`  Вход до:                ${config.expires ? new Date(config.expires).toLocaleString('ru-RU') : 'бессрочно'}`);

@@ -543,11 +543,17 @@ if (!gotLock) {
     });
     const distRoot = path.resolve(__dirname, '../dist');
     protocol.handle('vcapp', (request) => {
+      let relPath: string;
       const reqUrl = new URL(request.url);
-      let relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+      try {
+        relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+      } catch {
+        return new Response('Bad Request', { status: 400 });
+      }
       if (!relPath) relPath = 'index.html';
       const target = path.resolve(distRoot, relPath);
-      if (reqUrl.hostname !== 'app' || !target.startsWith(distRoot + path.sep)) {
+      const rel = path.relative(distRoot, target);
+      if (reqUrl.hostname !== 'app' || rel.startsWith('..') || path.isAbsolute(rel)) {
         return new Response('Forbidden', { status: 403 });
       }
       return net.fetch(pathToFileURL(target).toString());

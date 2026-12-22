@@ -1,6 +1,6 @@
 import type {ServerConfig,Role,RoomDefinition} from './config.js';
 export const rights = ['admin','server','roles','rooms','invites','journal','move','disconnect','mic','screen','kick','ban','join','speak','share'];
-export type Badge = {id:string; name:string; color:string; separate:boolean; rights:string[]};
+export type Badge = {id:string; name:string; color:string; separate:boolean; rights:string[]; icon?:string};
 export const defaults:Badge[]=[
  {id:'admin',name:'Администратор',color:'#f9ad77',separate:true,rights:['admin']},
  {id:'mod',name:'Модератор',color:'#65d6ac',separate:true,rights:['move','disconnect','mic','screen','kick','ban']},

@@ -14,6 +14,7 @@ export function useLobby(
   const [move,setMove]=useState<{room:string|null}|null>(null);
   const [restart, setRestart] = useState(0);
   const [serverName, setServerName] = useState('');
+  const [serverIcon, setServerIcon] = useState('');
   const [limits, setLimits] = useState({ mic: false, screen: false });
   const [connected, setConnected] = useState(false);
   const [problem, setProblem] = useState('');
@@ -24,6 +25,7 @@ export function useLobby(
     setProblem('');
     setUsers([]);setBadges([]);setMove(null);
     setServerName('');
+    setServerIcon('');
     setLimits({ mic: false, screen: false });
     setOfflineAt(null);
     if (!session) return;
@@ -111,6 +113,7 @@ export function useLobby(
             announce();
           }
           if (typeof message.serverName === 'string') setServerName(message.serverName);
+          setServerIcon(typeof message.serverIcon === 'string' ? message.serverIcon : '');
           if(message.ownerStyle?.id==='owner')setOwnerStyle(prev=>JSON.stringify(prev)===JSON.stringify(message.ownerStyle)?prev:message.ownerStyle);
           if(Array.isArray(message.users))setUsers(message.users);
           if(Array.isArray(message.badges))setBadges(prev=>JSON.stringify(prev)===JSON.stringify(message.badges)?prev:message.badges);
@@ -134,5 +137,5 @@ export function useLobby(
     };
   }, [session, wsRef, identity, name, setRooms, setCount, announce]);
 
-  return { connected, problem, offlineAt, limits, serverName, restart, users, badges, move, ownerStyle };
+  return { connected, problem, offlineAt, limits, serverName, serverIcon, restart, users, badges, move, ownerStyle };
 }

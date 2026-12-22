@@ -59,15 +59,19 @@ function fixture(port, overrides = {}, direct = false) {
       if (direct && !new URL(directInvite).searchParams.get('lan')) throw new Error('Direct test needs a LAN adapter');
       output = '';
     },
-    request(pathname, body) {
+    request(pathname, body, headers = {}) {
       return new Promise((resolve, reject) => {
         const req = https.request(url + pathname, {
           method: body ? 'POST' : 'GET', ca: this.ca, allowPartialTrustChain: true, agent: false, timeout: 5000,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...headers },
         }, res => {
-          let data = '';
-          res.on('data', chunk => { data += chunk; });
-          res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(data) }));
+          const chunks = [];
+          res.on('data', chunk => { chunks.push(chunk); });
+          res.on('end', () => {
+            const data = Buffer.concat(chunks);
+            resolve({ status: res.statusCode, headers:res.headers,
+              data:String(res.headers['content-type']).includes('application/json')?JSON.parse(data.toString()):data });
+          });
         });
         req.on('error', reject);
         req.on('timeout', () => req.destroy(new Error('Request timed out')));

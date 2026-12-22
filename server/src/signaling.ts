@@ -16,7 +16,8 @@ function upstream(req: IncomingMessage, port: number, upgrade: boolean) {
     headers.upgrade = 'websocket';
     headers.connection = 'Upgrade';
   }
-  return http.request({ host: '127.0.0.1', port, path: req.url, method: 'GET', headers, agent: false });
+  const parsed = new URL(req.url || '/', 'https://localhost');
+  return http.request({ host: '127.0.0.1', port, path: parsed.pathname + parsed.search, method: 'GET', headers, agent: false });
 }
 
 export function relayValidation(req: IncomingMessage, res: ServerResponse, port: number) {
@@ -24,7 +25,7 @@ export function relayValidation(req: IncomingMessage, res: ServerResponse, port:
   proxy.setTimeout(5000, () => proxy.destroy());
   proxy.on('response', r => {
     res.writeHead(r.statusCode ?? 502, {
-      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Origin': 'vcapp://app',
       'Content-Type': 'text/plain',
       'Cache-Control': 'no-store',
     });

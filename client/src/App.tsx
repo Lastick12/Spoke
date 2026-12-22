@@ -43,6 +43,7 @@ import { ScreenShareModal } from './components/ScreenShareModal';
 import {Members,badgeColor,RoomAccess} from './components/Roles';
 import {Dialog} from './components/Dialog';
 import {DevicePicker} from './components/DevicePicker';
+import {AssetImage, Avatar, ProfileBanner} from './components/Avatar';
 import {Folder, Pencil, SlidersHorizontal, AudioLines,Users,UserRoundPlus,ChevronDown,Search} from 'lucide-react';
 import { Management, Actions, canModerate } from './components/Management';
 import { SettingsModal } from './components/SettingsModal';
@@ -50,7 +51,7 @@ import { StreamViewer } from './components/StreamViewer';
 import { MicPipeline, type ActiveDenoiserStatus } from './audio/micPipeline';
 import { NativeLoopbackAudio } from './audio/loopbackPlayer';
 import { RemoteAudioManager } from './audio/remoteAudioManager';
-import { playCue, setSoundsEnabled } from './audio/sounds';
+import { playCue, setCustomSounds, setDoNotDisturb, setSoundsEnabled } from './audio/sounds';
 import { collectPeerStats, hasActiveMedia, setTransportMode } from './network/transportPatch';
 import { asWebSocket, fallbackServers, getRelay, login, post, savedLogin, ServerError, type Login } from './network/endpoints';
 import { rtcOptions } from './network/checkVoice';
@@ -205,6 +206,14 @@ export const App: React.FC = () => {
   }, [settings]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = settings.theme;
+    root.dataset.density = settings.density;
+    root.style.setProperty('--accent', settings.accentColor);
+    root.style.setProperty('--accent-hover', `color-mix(in srgb, ${settings.accentColor} 84%, black)`);
+  }, [settings.theme, settings.density, settings.accentColor]);
+
+  useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
   }, [activeRoomId]);
 
@@ -219,6 +228,8 @@ export const App: React.FC = () => {
       prevTransportRef.current = loaded.transportMode;
       setTransportMode(loaded.transportMode);
       setSoundsEnabled(loaded.soundEffects);
+      setDoNotDisturb(loaded.profileStatus === 'dnd');
+      setCustomSounds(loaded.notificationSounds);
       void remoteAudioRef.current.setOutputDevice(loaded.outputDeviceId);
       setSettingsLoaded(true);
     });
@@ -235,6 +246,8 @@ export const App: React.FC = () => {
       if (patch.soundEffects !== undefined) {
         setSoundsEnabled(patch.soundEffects);
       }
+      if (patch.profileStatus !== undefined) setDoNotDisturb(patch.profileStatus === 'dnd');
+      if (patch.notificationSounds !== undefined) setCustomSounds(patch.notificationSounds);
       if (patch.outputDeviceId !== undefined) {
         void remoteAudioRef.current.setOutputDevice(patch.outputDeviceId);
         micPipelineRef.current.updateControls({ outputDeviceId: patch.outputDeviceId });
@@ -439,8 +452,12 @@ export const App: React.FC = () => {
     };
   }, [toggleMute, toggleDeafen]);
 
-  const { connected: lobbyConnected, problem: lobbyProblem, offlineAt, limits, restart, users,badges,move,ownerStyle, serverName: liveName } =
+  const { connected: lobbyConnected, problem: lobbyProblem, offlineAt, limits, restart, users,badges,move,ownerStyle, serverName: liveName, serverIcon } =
     useLobby(session, wsRef, sendPresence, settings.identity, settingsRef, setRooms, setOnlineCount);
+  useEffect(() => {
+    const status=users.find(p=>p.identity===settings.identity)?.status;
+    if(status&&status!==settings.profileStatus)updateSettings({profileStatus:status});
+  },[users,settings.identity,settings.profileStatus,updateSettings]);
 
   limitsRef.current = limits;
 
@@ -1603,6 +1620,8 @@ export const App: React.FC = () => {
   }
 
   const self=users.find(p=>p.identity===settings.identity);
+  const selfView:ParticipantPresence=self||{identity:settings.identity,name:settings.displayName,roomId:activeRoomId,
+    muted,deafened,streaming:isStreaming,speaking:localSpeaking,avatarColor:settings.avatarColor,status:settings.profileStatus};
   const rank=self?.rank??999;
   const can=(k:string)=>rank===-1||badges.some(b=>self?.badges?.includes(b.id)&&(b.rights.includes(k)||b.rights.includes('admin')));
   const mayManage=can('rooms');
@@ -1749,17 +1768,12 @@ export const App: React.FC = () => {
 
           <div className="user-dock">
             <div className="user-info">
-              <div
-                className={`mini-avatar ${localSpeaking ? 'speaking' : ''}`}
-                style={{ backgroundColor: settings.avatarColor }}
-              >
-                {initialsOf(settings.displayName)}
-              </div>
+              <Avatar person={selfView} session={session} speaking={localSpeaking} color={settings.avatarColor} showStatus/>
               <div className="user-name-wrap">
                 <strong>{settings.displayName}</strong>
                 <span>
                   {!settings.devMode ? deafened ? 'Звук выключен' : muted ? 'Микрофон выключен'
-                    : settings.inputMode === 'ptt' ? pttPressed ? 'Говорите' : 'Голос по кнопке' : 'В сети'
+                    : settings.inputMode === 'ptt' ? pttPressed ? 'Говорите' : 'Голос по кнопке' : selfView.customStatus || ({online:'В сети',away:'Отошёл',dnd:'Не беспокоить',invisible:'Невидимый'}[selfView.status||'online'])
                     : settings.inputMode === 'ptt' ? `Рация (${settings.pttKey})` : activeDenoiser === 'gtcrn' ? 'GTCRN' : activeDenoiser === 'rnnoise' ? 'RNNoise' : 'Голос по порогу'}
                 </span>
               </div>
@@ -1798,7 +1812,9 @@ export const App: React.FC = () => {
   );
   const matches=(v:string)=>v.toLowerCase().includes(query.trim().toLowerCase());
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${settings.backgroundImage ? 'has-background' : ''}`}>
+      {settings.backgroundImage&&<div className="app-custom-background" style={{backgroundImage:`url("${settings.backgroundImage}")`,filter:`blur(${settings.backgroundBlur}px)`}}>
+        <div style={{backgroundColor:`rgba(0,0,0,${settings.backgroundDim/100})`}}/></div>}
       {!sidebarCollapsed&&<nav className="servers" aria-label="Серверы">
         {settings.savedServers.map(s=><button type="button" key={s.id} title={s.label} aria-current={s.address===session.savedAddress}
           onClick={async()=>{
@@ -1808,7 +1824,7 @@ export const App: React.FC = () => {
               await leaveVoiceRoom(true);
               enterServer(data,{},false);
             }catch{setNotice('Не удалось подключиться к выбранному серверу.')}
-          }}>{initialsOf(s.address===session.savedAddress?liveName||session.serverName:s.label)}</button>)}
+          }}><AssetImage session={session} token={s.address===session.savedAddress?serverIcon:undefined} className="server-rail-icon" fallback={initialsOf(s.address===session.savedAddress?liveName||session.serverName:s.label)}/></button>)}
         <button title="Перейти к подключению" onClick={()=>void handleDisconnectServer()}><Plus size={20}/></button>
       </nav>}
       {!sidebarCollapsed && (
@@ -1910,12 +1926,7 @@ export const App: React.FC = () => {
                           }
                         >
                           <div className="member-left">
-                            <div
-                              className={`mini-avatar ${speaking ? 'speaking' : ''}`}
-                              style={{ backgroundColor: avatarColorFor(p) }}
-                            >
-                              {initialsOf(p.name)}
-                            </div>
+                            <Avatar person={p} session={session} speaking={speaking} color={avatarColorFor(p)} showStatus/>
                             <span className="member-name" style={{color:badgeColor(p,badges,ownerStyle)}}>
                               {p.name}
                               {isMe ? ' (вы)' : ''}
@@ -2119,9 +2130,7 @@ export const App: React.FC = () => {
                       {...drag(p)} onContextMenu={(e) => openParticipantMenu(e, p)}
                     >
                       <div className="card-top">
-                        <div className="big-avatar" style={{ '--avatar': avatarColorFor(p) } as React.CSSProperties}>
-                          {initialsOf(p.name)}
-                        </div>
+                        <Avatar person={p} session={session} className="big-avatar" speaking={speaking} color={avatarColorFor(p)}/>
                         <div className="card-meta">
                           <strong style={{color:badgeColor(p,badges,ownerStyle)}}>
                             {p.name}
@@ -2140,7 +2149,7 @@ export const App: React.FC = () => {
                             ) : speaking ? (
                               <span style={{ color: '#22c55e' }}>Говорит</span>
                             ) : (
-                              <span>В комнате</span>
+                              <span>{p.customStatus || (p.status==='away'?'Отошёл':p.status==='dnd'?'Не беспокоить':'В комнате')}</span>
                             )}
                           </div>
                         </div>
@@ -2178,17 +2187,20 @@ export const App: React.FC = () => {
         </div>
         {sidebarCollapsed && dock}
       </main>
-      {membersOpen && session.secureRoles && <Members owner={ownerStyle} users={users.filter(p=>matches(p.name)||rooms.some(r=>r.id===p.roomId&&matches(r.name)))} badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
+      {membersOpen && session.secureRoles && <Members session={session} owner={ownerStyle} users={users.filter(p=>matches(p.name)||rooms.some(r=>r.id===p.roomId&&matches(r.name)))} badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
       {person&&<Dialog onClose={()=>openProfile(undefined)}>
         <section className="modal person-card" onClick={e=>e.stopPropagation()}>
-          <div className="modal-header">
-            <div className="mini-avatar" style={{background:avatarColorFor(person)}}>{initialsOf(person.name)}</div>
+          <ProfileBanner token={person.banner} session={session} color={avatarColorFor(person)}/>
+          <button className="icon-btn person-close" title="Закрыть" onClick={()=>openProfile(undefined)}><X size={18}/></button>
+          <div className="person-profile-head"><Avatar person={person} session={session} className="profile-avatar" color={avatarColorFor(person)}
+            speaking={person.identity===settings.identity?localSpeaking:Boolean(remoteSpeakingMap[person.identity]||person.speaking)} showStatus/></div>
+          <div className="person-content">
             <h2 id="dialog-title" style={{color:badgeColor(person,badges,ownerStyle)}}>{person.name}</h2>
-            <button className="icon-btn" title="Закрыть" onClick={()=>openProfile(undefined)}><X size={18}/></button>
-          </div>
-          <div className="modal-body">
-            <span>{rooms.find(r=>r.id===person.roomId)?.name||'В сети'}{person.deafened?' · Звук выключен':person.muted?' · Микрофон выключен':''}{person.streaming?' · В эфире':''}</span>
-            <div className="profile-chips">{[ownerStyle,...badges].filter(b=>b.id==='owner'?person.role==='owner':person.badges?.includes(b.id)).map(b=><span key={b.id} style={{color:b.color}}>{b.name}</span>)}</div>
+            {person.customStatus&&<p className="person-custom-status">{person.customStatus}</p>}
+            <span className="person-presence">{rooms.find(r=>r.id===person.roomId)?.name||({online:'В сети',away:'Отошёл',dnd:'Не беспокоить',invisible:'Невидимый'}[person.status||'online'])}{person.deafened?' · Звук выключен':person.muted?' · Микрофон выключен':''}{person.streaming?' · В эфире':''}</span>
+            <div className="profile-chips">{[ownerStyle,...badges].filter(b=>b.id==='owner'?person.role==='owner':person.badges?.includes(b.id)).map(b=><span key={b.id} style={{color:b.color}}>
+              <AssetImage session={session} token={b.icon} className="badge-icon" fallback={null}/>{b.name}</span>)}</div>
+            {person.about&&<div className="person-about"><strong>Обо мне</strong><p>{person.about}</p></div>}
             <small>Устройство · {person.identity.slice(0,8)}</small>
           </div>
         </section>
@@ -2250,9 +2262,7 @@ export const App: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="context-menu-header">
-              <div className="mini-avatar" style={{ backgroundColor: avatarColorFor(target) }}>
-                {initialsOf(target.name)}
-              </div>
+              <Avatar person={target} session={session} color={avatarColorFor(target)} showStatus/>
               <div className="context-menu-title">
                 <strong>{target.name}</strong>
                 {target.streaming && target.streamTitle && <span>В эфире • {target.streamTitle}</span>}
@@ -2325,7 +2335,7 @@ export const App: React.FC = () => {
       })()}
 
       {management && <Management owner={ownerStyle} session={session} rooms={rooms} identity={settings.identity}
-        serverName={liveName || session.serverName} initialBan={management.ban}
+        serverName={liveName || session.serverName} serverIcon={serverIcon} initialBan={management.ban}
         onClose={() => setManagement(null)} badges={badges} rank={rank} can={can} initialTab={management.tab??3} focusRoom={management.room} remove={management.remove}
         rotated={async (password, mediaKey) => {
           await leaveVoiceRoom(true);
@@ -2350,6 +2360,7 @@ export const App: React.FC = () => {
           networkFirst={networkTab}
           session={session}
           lobbyConnected={lobbyConnected}
+          profile={self}
           backupCount={backups.length}
           micLevel={micLevel}
           activeDenoiser={activeDenoiser}

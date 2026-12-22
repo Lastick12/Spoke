@@ -1,6 +1,10 @@
 export type TransportMode = 'auto' | 'tcp';
 export type Route = TransportMode | 'relay';
-export interface Badge {id:string;name:string;color:string;separate:boolean;rights:string[]}
+export interface Badge {id:string;name:string;color:string;separate:boolean;rights:string[];icon?:string}
+export type PresenceStatus = 'online' | 'away' | 'dnd' | 'invisible';
+export type InterfaceTheme = 'dark' | 'light' | 'amoled';
+export type InterfaceDensity = 'comfortable' | 'compact';
+export type NotificationCue = 'join' | 'leave' | 'stream';
 export interface ServerSession {
   secureRoles?:boolean; ticket?:string; room?:string;
   baseUrl: string;
@@ -46,6 +50,12 @@ export interface ParticipantPresence {
   streaming: boolean;
   streamTitle?: string | null;
   avatarColor?: string | null;
+  avatar?: string;
+  animatedAvatar?: string;
+  banner?: string;
+  about?: string;
+  customStatus?: string;
+  status?: PresenceStatus;
   speaking: boolean;
 }
 
@@ -73,6 +83,14 @@ export interface UserSettings {
   identity: string;
   displayName: string;
   avatarColor: string;
+  profileStatus: PresenceStatus;
+  theme: InterfaceTheme;
+  accentColor: string;
+  density: InterfaceDensity;
+  backgroundImage: string;
+  backgroundDim: number;
+  backgroundBlur: number;
+  notificationSounds: Partial<Record<NotificationCue, string>>;
   serverAddress: string;
   fingerprint?: string;
   lan?: string;

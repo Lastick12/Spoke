@@ -1,15 +1,18 @@
 import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
-import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles, UserRound, Palette, Bell } from 'lucide-react';
 import type { ActiveDenoiserStatus } from '../audio/micPipeline';
-import { AVATAR_PALETTE } from '../settings';
-import type { DenoiserEngine, NetDiagnostics, ServerSession, UserSettings } from '../types';
+import type { DenoiserEngine, NetDiagnostics, ParticipantPresence, ServerSession, UserSettings } from '../types';
+import { ProfileSettings } from './ProfileSettings';
+import { AppearanceSettings } from './AppearanceSettings';
+import { NotificationSettings } from './NotificationSettings';
 
 interface SettingsModalProps {
   settings: UserSettings;
   networkFirst: boolean;
   session: ServerSession;
   lobbyConnected: boolean;
+  profile?: ParticipantPresence;
   backupCount: number;
   micLevel: number; // 0..100
   activeDenoiser: ActiveDenoiserStatus;
@@ -119,6 +122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   networkFirst,
   session,
   lobbyConnected,
+  profile,
   backupCount,
   micLevel,
   activeDenoiser,
@@ -129,15 +133,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChange,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'audio' | 'hotkeys' | 'network' | 'app'>(networkFirst ? 'network' : 'audio');
+  const [tab, setTab] = useState<'audio' | 'hotkeys' | 'network' | 'app' | 'profile' | 'appearance' | 'notifications'>(networkFirst ? 'network' : 'audio');
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
   const [recordingField, setRecordingField] = useState<'mute' | 'deafen' | 'ptt' | null>(null);
-  const [nickDraft, setNickDraft] = useState(settings.displayName);
-
-  useEffect(() => {
-    setNickDraft(settings.displayName);
-  }, [settings.displayName]);
 
   // Capture keyboard accelerator for Mute / Deafen
   useEffect(() => {
@@ -224,6 +223,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button className={tab === 'app' ? 'active' : ''} onClick={() => setTab('app')}>
               <SlidersHorizontal size={16} /> Приложение
+            </button>
+            <button className={tab === 'profile' ? 'active' : ''} onClick={() => setTab('profile')}>
+              <UserRound size={16} /> Профиль
+            </button>
+            <button className={tab === 'appearance' ? 'active' : ''} onClick={() => setTab('appearance')}>
+              <Palette size={16} /> Внешний вид
+            </button>
+            <button className={tab === 'notifications' ? 'active' : ''} onClick={() => setTab('notifications')}>
+              <Bell size={16} /> Уведомления
             </button>
           </aside>
 
@@ -579,43 +587,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'app' && (
               <div className="settings-stack">
-                <div className="field">
-                  <span>Имя в чате</span>
-                  <div className="hotkey-row">
-                    <input
-                      type="text"
-                      value={nickDraft}
-                      maxLength={32}
-                      onChange={(e) => setNickDraft(e.target.value)}
-                      placeholder="Имя в чате"
-                    />
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={!nickDraft.trim() || nickDraft.trim() === settings.displayName}
-                      onClick={() => onChange({ displayName: nickDraft.trim() })}
-                    >
-                      Сохранить
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <span>Цвет вашего аватара</span>
-                  <div className="color-swatches">
-                    {AVATAR_PALETTE.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        className={`color-swatch ${settings.avatarColor === hex ? 'active' : ''}`}
-                        style={{ backgroundColor: hex }}
-                        onClick={() => onChange({ avatarColor: hex })}
-                        title={hex}
-                      />
-                    ))}
-                  </div>
-                </div>
-
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
@@ -656,6 +627,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
+            {tab === 'profile' && <ProfileSettings settings={settings} profile={profile} session={session} onChange={onChange}/>}
+            {tab === 'appearance' && <AppearanceSettings settings={settings} onChange={onChange}/>}
+            {tab === 'notifications' && <NotificationSettings settings={settings} onChange={onChange}/>}
           </div>
         </div>
       </div>

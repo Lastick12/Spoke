@@ -6,6 +6,9 @@ const WebSocket = require('../server/node_modules/ws');
 const { fixture } = require('./server-fixture.cjs');
 
 const {signed}=require('./server-fixture.cjs');
+const AVATAR='UklGRkIEAABXRUJQVlA4WAoAAAAgAAAAfwAAfwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggVAIAADARAJ0BKoAAgAA+bTaXSCQjIiEoFAgogA2JY27hc/D51tqq3Uvyl/FXpO+NO4HImWA8Q/pAeYDHM/QA6UT9k/1uYwK1eWBhgPRaz1fsg9hbKqxXCv3275Kbhb3f/0nvTyAyEuHxzf1gNokd+ni9emSyAPBN8I0uLzTPwml0uuutUs5S7DxRypaXuTY3Pvt4AR+AAP79K0//sHV1WWwH/DQCRjDw6b1QFy9vmbvmwTB3q8gZGx+w5oQpcs/QyE1CfKZ4mGtY73pd3mP36bA5UmwaCY75XCC+3O4ANKIhDf/yDbo/kY2EsOYHda+DrUNxtkLfc22LX1JBmCx8GZUQJvgZtMHHD19t2R7/YAMAqFG5amskbJ4x5tYc0CoRcYOPOiiTLtjDEyV3p+JDQf/Vyg1+xvXQ3ZX4CS3od1TqZvqbBE3yDwqOiiIrLMW4DUkeCxeN9rTYBdC1QrckFyak9DfcrC8iKEZMjA93dttO6Z5hMLMEzP9rH7FwY4LOnBxQada+YYVWH7queY9fT/eQIemmksh9hUvYUbQ3yZRN2lZ8pDbzTRITxpqt2dRV/10BaoyVDn/Pfsbgb1wJdmX/Kt2VBOXxdUfyBw2pNwR8VGw66YcGVSlphpkFlfPrjrGPmstb2XT+5MCPIzgJQUK6rfBh2UoxBjkmdiAW47Z46oEsBcly7iMhRyLsmtrh025mZY4Z83K+0y+ZFlsaj7eNaVq3EQJrJjmh0fvBSD/EKHv6dIVcoUzaW3LVgO8BHiEydIz2BsUQl6qxad8DBb3rDZAAAAAA';
+const GIF='R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const ROLE='UklGRhwDAABXRUJQVlA4WAoAAAAgAAAAPwAAPwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggLgEAANAIAJ0BKkAAQAA+bS6URiQioiEwGAkAgA2JZADTmXi7z+d/jN+KscA2wGh/5JqV4HtNe6H9UIYyb/YlI2xlW0ycjd71vPiKFpOyAtNyPcAA/ubO3/aWCprb9NDwkdn24EtUcWjfLQhTL6yVeJA9NKZVHtA2z4r+rMLQVdmPwOzhO9s6rrN/4MmavnqVEM/l4Ej68r0ZqWfMSCS2WOFsc4EhODysJztCUoMw8BujlgGh8h1QZfYLPZ/lXchhL6rD9aUxlEakgrvN6XBwb3t0YOrfx0/00740kiNE/k0aGRbT7fefKr/KXbAH4/DIt2xFuu6X5C/spFCqwhlwu/oCfjMLSZcLKLTVkvQE9DtMF2O11YPjtol8Z1R1BX33mcQ/yWQeU7GMtuHffAAAAAAA';
 
 test('secure server, lobby, isolated audio probe, restart', { timeout: 45000 }, async t => {
   const vc = fixture(28110);
@@ -110,3 +113,70 @@ for (const shared of [true, false]) {
     assert.deepEqual(data.subarray(8, 20), request.subarray(8, 20));
   });
 }
+
+
+test('profiles, validated assets, server icon and invisible presence', {timeout:45000}, async t => {
+  const vc=fixture(28260);
+  t.after(()=>vc.dispose());
+  await vc.start();
+  const ownerPassword=new URL(vc.ownerInvite).searchParams.get('p');
+  const host=await signed(vc,ownerPassword);
+  const guest=await signed(vc,vc.config.password);
+  const nextState=ws=>new Promise(resolve=>{
+    const listen=raw=>{const message=JSON.parse(raw);if(message.type==='state'){ws.off('message',listen);resolve(message)}};
+    ws.on('message',listen);
+  });
+  const profile=(body,ticket=guest.ticket)=>vc.request('/api/profile',{ticket,...body});
+  assert.equal((await profile({identity:host.identity,about:'not mine'})).status,403);
+  assert.equal((await profile({about:'x'},'bad-ticket')).status,403);
+  assert.equal((await profile({avatar:'bm90IGFuIGltYWdl'})).status,400);
+  const changed=nextState(host.ws);
+  const saved=await profile({about:'Автономный профиль',customStatus:'В игре',status:'away',avatarColor:'#123456',avatar:AVATAR,animatedAvatar:GIF});
+  assert.equal(saved.status,200,saved.data.error);
+  const hostState=await changed;
+  const person=hostState.users.find(p=>p.identity===guest.identity);
+  assert.equal(person.about,'Автономный профиль');
+  assert.equal(person.status,'away');
+  assert.match(person.avatar,/^[a-f0-9]{64}\.webp$/);
+  assert.match(person.animatedAvatar,/^[a-f0-9]{64}\.gif$/);
+  const config=JSON.parse(require('node:fs').readFileSync(vc.temp+'/server-config.json','utf8'));
+  assert.ok(!JSON.stringify(config).includes(AVATAR));
+  assert.equal((await vc.request('/api/asset/'+person.avatar)).status,401);
+  const asset=await vc.request('/api/asset/'+person.avatar,undefined,{'X-VC-Password':vc.config.password});
+  assert.equal(asset.status,200);
+  assert.equal(asset.headers['content-type'],'image/webp');
+  assert.ok(asset.data.equals(Buffer.from(AVATAR,'base64')));
+  assert.equal((await vc.request('/api/manage',{ticket:guest.ticket,action:'serverIcon',icon:AVATAR})).status,403);
+  assert.equal((await vc.request('/api/manage',{ticket:host.ticket,action:'serverIcon',icon:'bm90IGFuIGltYWdl'})).status,400);
+  const iconState=nextState(host.ws);
+  assert.equal((await vc.request('/api/manage',{ticket:host.ticket,action:'serverIcon',icon:AVATAR})).status,200);
+  assert.equal((await iconState).serverIcon,person.avatar);
+
+  let hiddenState=nextState(host.ws);
+  assert.equal((await profile({status:'invisible'})).status,200);
+  let state=await hiddenState;
+  assert.ok(!state.users.some(p=>p.identity===guest.identity));
+  assert.equal(state.onlineCount,1);
+  assert.equal((await vc.request('/api/health')).data.onlineCount,1);
+  assert.equal((await vc.request('/api/token',{password:ownerPassword,encryptedMedia:true,identity:host.identity,ticket:host.ticket,roomId:'main'})).status,200);
+  let roomState=nextState(host.ws);
+  host.ws.send(JSON.stringify({type:'presence',roomId:'main'}));
+  await roomState;
+  assert.equal((await vc.request('/api/token',{password:vc.config.password,encryptedMedia:true,identity:guest.identity,ticket:guest.ticket,roomId:'main'})).status,200);
+  roomState=nextState(host.ws);
+  guest.ws.send(JSON.stringify({type:'presence',roomId:'main'}));
+  state=await roomState;
+  assert.ok(state.users.some(p=>p.identity===guest.identity&&p.roomId==='main'));
+  hiddenState=nextState(host.ws);
+  guest.ws.send(JSON.stringify({type:'presence',roomId:null}));
+  state=await hiddenState;
+  assert.ok(!state.users.some(p=>p.identity===guest.identity));
+
+  assert.ok(require('node:fs').existsSync(vc.temp+'/profile-assets/'+person.avatar));
+  assert.equal((await vc.request('/api/manage',{ticket:host.ticket,action:'serverIcon',icon:''})).status,200);
+  assert.equal((await profile({status:'online',avatar:'',animatedAvatar:''})).status,200);
+  const cleaned=JSON.parse(require('node:fs').readFileSync(vc.temp+'/server-config.json','utf8'));
+  assert.ok(!cleaned.profiles[guest.identity].avatar&&!cleaned.profiles[guest.identity].animatedAvatar);
+  assert.ok(!require('node:fs').existsSync(vc.temp+'/profile-assets/'+person.avatar));
+  host.ws.close();guest.ws.close();
+});

@@ -39,6 +39,37 @@ function isValidIpv4(ip: string): boolean {
   return parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
 }
 
+function isLanIpv4(ip: string): boolean {
+  if (!isValidIpv4(ip)) return false;
+  const [a, b] = ip.split('.').map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch] || ch));
+}
+
+async function readTextLimited(res: Response, maxBytes = 64 * 1024): Promise<string> {
+  const cl = Number(res.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) throw new Error('Response too large');
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error('Response too large');
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+}
+
 export async function fetchPublicIpv4Http(): Promise<string | null> {
   const endpoints = [
     'https://api.ipify.org',
@@ -89,11 +120,18 @@ function discoverSsdpLocations(timeoutMs = 2600): Promise<string[]> {
       finish();
     });
 
-    socket.on('message', (msg) => {
+    socket.on('message', (msg, rinfo) => {
       const text = msg.toString('utf8');
       const match = text.match(/^LOCATION:\s*(.+)$/im);
       if (match?.[1]) {
-        locations.add(match[1].trim());
+        try {
+          const u = new URL(match[1].trim());
+          if (u.protocol === 'http:' && !u.username && !u.password && isLanIpv4(u.hostname) && u.hostname === rinfo.address) {
+            locations.add(u.toString());
+          }
+        } catch {
+          // ignore malformed SSDP LOCATION
+        }
       }
     });
 
@@ -117,6 +155,7 @@ function discoverSsdpLocations(timeoutMs = 2600): Promise<string[]> {
 }
 
 function parseControlUrl(xml: string, location: string): UpnpGateway | null {
+  const baseUrl = new URL(location);
   const serviceRegex = /<service>([\s\S]*?)<\/service>/gi;
   let match: RegExpExecArray | null;
   while ((match = serviceRegex.exec(xml)) !== null) {
@@ -125,12 +164,13 @@ function parseControlUrl(xml: string, location: string): UpnpGateway | null {
     const ctrlMatch = block.match(/<controlURL>([^<]+)<\/controlURL>/i);
     if (!stMatch || !ctrlMatch) continue;
     const serviceType = stMatch[1].trim();
-    if (
-      serviceType.includes('WANIPConnection') ||
-      serviceType.includes('WANPPPConnection')
-    ) {
-      const resolved = new URL(ctrlMatch[1].trim(), location).toString();
-      return { controlUrl: resolved, serviceType, location };
+    if (!/^urn:schemas-upnp-org:service:WAN(?:IP|PPP)Connection:[12]$/.test(serviceType)) continue;
+    try {
+      const resolved = new URL(ctrlMatch[1].trim(), baseUrl);
+      if (resolved.protocol !== 'http:' || resolved.origin !== baseUrl.origin || resolved.username || resolved.password) continue;
+      return { controlUrl: resolved.toString(), serviceType, location };
+    } catch {
+      continue;
     }
   }
   return null;
@@ -154,6 +194,7 @@ async function soapRequest(
 
   const res = await fetch(gateway.controlUrl, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'text/xml; charset="utf-8"',
       SOAPAction: `"${gateway.serviceType}#${action}"`,
@@ -161,7 +202,7 @@ async function soapRequest(
     body: envelope,
     signal: AbortSignal.timeout(4000),
   });
-  const body = await res.text();
+  const body = await readTextLimited(res, 64 * 1024);
   return { ok: res.ok, status: res.status, body };
 }
 
@@ -169,9 +210,9 @@ export async function discoverUpnpGateway(): Promise<UpnpGateway | null> {
   const locations = await discoverSsdpLocations();
   for (const location of locations) {
     try {
-      const res = await fetch(location, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(location, { redirect: 'error', signal: AbortSignal.timeout(3000) });
       if (!res.ok) continue;
-      const xml = await res.text();
+      const xml = await readTextLimited(res, 64 * 1024);
       const gw = parseControlUrl(xml, location);
       if (gw) return gw;
     } catch {
@@ -208,7 +249,7 @@ async function addMapping(
     `<NewInternalPort>${spec.port}</NewInternalPort>`,
     `<NewInternalClient>${localIp}</NewInternalClient>`,
     '<NewEnabled>1</NewEnabled>',
-    `<NewPortMappingDescription>${spec.description}</NewPortMappingDescription>`,
+    `<NewPortMappingDescription>${escapeXml(spec.description)}</NewPortMappingDescription>`,
     `<NewLeaseDuration>${leaseDurationSec}</NewLeaseDuration>`,
   ].join('');
 
