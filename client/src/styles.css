@@ -1490,3 +1490,58 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .host-warning { color: #fac981; line-height: 1.45; font-size: 13px; }
 .server-library .host-trigger { flex-shrink: 0; }
 @media (max-height: 680px) { .server-library .library-list { min-height: 104px; } }
+/* Server rail, channel header and voice controls */
+.app-shell { --rail:68px; --line:#ffffff12; background:#121214 }
+.servers { flex:0 0 var(--rail); padding:10px 0 174px; display:flex; flex-direction:column; align-items:center; gap:9px; overflow:auto; scrollbar-width:none }
+.servers button { flex:none;width:42px;height:42px;border-radius:14px;background:#28282d;color:#d4d5dc;font-weight:650;border:0;cursor:pointer;display:grid;place-items:center }
+.servers button:hover,.servers [aria-current=true] {background:#5865f2;color:white}
+.servers [aria-current=true] {box-shadow:-34px 0 0 -14px white}
+.app-shell .sidebar {width:clamp(195px,16vw,246px);background:#19191c;border:1px solid var(--line);border-bottom:0;border-radius:12px 0 0}
+.app-shell .main-stage,.app-shell .members {background:#1b1b1e}
+.app-shell .members {width:clamp(200px,21vw,270px);border-left:1px solid var(--line)}
+.app-shell .stage-header,.app-shell .server-bar {height:49px;padding:0 11px;gap:6px;border-bottom:1px solid var(--line)}
+.server-bar {position:relative}
+button.server-title {display:flex;align-items:center;gap:5px;border:none;background:none;flex:1;color:inherit;cursor:pointer;padding:7px 4px;border-radius:6px}
+.server-title svg {flex:none}
+.server-title:hover,.device-arrow:hover {background:#ffffff0b}
+.server-title .server-sub {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.server-title strong,.stage-header-left h2 {font-size:14px}
+.server-options,.device-list {position:absolute;z-index:90;display:grid;gap:3px;background:#252529;border:1px solid #ffffff19;border-radius:10px;padding:6px;box-shadow:0 10px 25px #0006}
+.server-options {left:6px;top:46px;width:232px}
+.server-options button,.device-list button {background:none;border:0;cursor:pointer;display:flex;align-items:center;gap:8px;color:#eee;padding:9px;text-align:left;border-radius:5px;font-size:13px;overflow-wrap:anywhere}
+.server-options button:hover,.device-list button:hover {background:#ffffff13}
+.server-options .mod-danger {color:#ff8589}
+.sidebar .rooms-section {padding:10px 7px;gap:3px;min-height:0}
+.sidebar .room-item {min-height:34px;padding:6px 8px;font-size:14px}
+.sidebar .room-members {padding-left:12px}
+.sidebar .room-count {font-size:11px;padding:2px 6px;border-radius:9px;background:#ffffff14}
+.sidebar .call-dock {position:relative;display:block;margin:6px 6px 8px calc(7px - var(--rail));border:1px solid var(--line);background:#232326;border-radius:10px;padding:0}
+.sidebar .voice-status-bar {display:flex;gap:9px;background:none;border:0;padding:10px}
+.sidebar .voice-status-top,.sidebar .user-dock {display:flex;gap:5px;background:none}
+.sidebar .user-dock {padding:9px 8px;position:relative}
+.sidebar .user-dock:first-child {border:0}
+.sidebar .voice-status-top>div {max-width:none;flex:1}
+.sidebar .voice-status-top .icon-btn.danger {background:none;color:#b8bac2}
+.sidebar .voice-status-top .icon-btn.danger:hover {background:#db3c46;color:white}
+.sidebar .voice-status-state {font-size:13px;font-weight:600}
+.sidebar .voice-status-top .connection-summary {font-size:0;gap:0;padding:6px}
+.sidebar .voice-actions button {min-width:0;min-height:32px;padding:4px 6px;font-size:12px;gap:5px;border-radius:7px}
+.sidebar .voice-actions .voice-toggle {flex:0 0 33px;font-size:0;gap:0;justify-content:center}
+.sidebar .call-dock .icon-btn {width:30px;height:32px;border-radius:6px;background:none}
+.sidebar .call-dock .icon-btn:hover {background:#ffffff12}
+.sidebar .dock-btns {gap:0}
+.sidebar .user-info {gap:6px}
+.sidebar .user-name-wrap span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}
+.device-arrow {width:15px;height:30px;background:none;border:none;color:#bfc0c6;cursor:pointer;padding:0}
+.device-list {bottom:100%;right:0;width:246px;max-height:42vh;overflow:auto}
+.device-list strong {padding:7px;font-size:13px}
+.device-list button {justify-content:space-between}
+.main-stage .call-dock {position:relative}
+.network-bar [aria-pressed=true] {color:white}
+.quick-search {display:flex;align-items:center;padding:0 7px;border-radius:7px;gap:3px;border:1px solid var(--line);background:#131316;color:#aaa}
+.quick-search input {width:clamp(58px,13vw,200px);height:30px;border:0;background:none;color:white;outline:none}
+.quick-search:focus-within {border-color:#7885fe}
+.delete-room.modal {width:min(420px,92vw);padding:4px}
+.delete-room h2 {font-size:20px}
+.delete-room p {line-height:1.55;overflow-wrap:anywhere;color:var(--text-1)}
+@media(max-width:1100px){.network-bar .host-trigger {font-size:0;gap:0}.network-bar {gap:3px}.app-shell .members {width:175px}}

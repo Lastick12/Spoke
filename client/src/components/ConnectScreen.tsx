@@ -1,3 +1,4 @@
+import { version } from '../../package.json';
 import { HostPanel } from './HostPanel';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, AlertCircle, Check, ClipboardPaste, Headphones, Loader2, LockKeyhole,
@@ -134,7 +135,7 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
     <main className="connect-shell">
       <div className="join-panel">
         <aside className="server-library">
-          <div className="join-brand"><span><Radio size={25} /></span>Spoke <small>1.5</small></div>
+          <div className="join-brand"><span><Radio size={25} /></span>Spoke <small>{version}</small></div>
           <HostPanel disabled={!!busy} onUse={value => {
             const own = parseInviteString(value);
             if (!own) return setError('Не удалось открыть приглашение.');

@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { moderation, superior } from './moderation.js';
+import { digest, expiry, type Role, type Restriction } from './config.js';
+import {rules,rights} from './roles.js';
+import { randomUUID, timingSafeEqual, randomBytes, createPublicKey, verify, createHash } from 'node:crypto';
 import { createServer, isIPv4 } from 'node:net';
 import path from 'node:path';
 import { AccessToken } from 'livekit-server-sdk';
@@ -30,6 +33,12 @@ interface ParticipantState {
 }
 
 interface ClientSession {
+  transfer?:{id:string;code:string;until:number};
+  ticket:string;
+  voice?:string;
+  lastLimits?: string;
+  ip: string;
+  role: Role;
   ws: WebSocket;
   state: ParticipantState;
 }
@@ -107,15 +116,6 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
-function slugifyRoomId(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9а-яё]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 24);
-  return `${base || 'room'}-${Date.now().toString(36).slice(-4)}`;
-}
-
 async function main(): Promise<void> {
   const cli = parseCliArgs(process.argv.slice(2));
   const baseDir = path.resolve(cli.baseDir || process.env.VC_BASE_DIR || process.cwd());
@@ -128,7 +128,7 @@ async function main(): Promise<void> {
   const options = embedded ? await new Promise<{ name: string; password: string; renew?: boolean; addresses?: string[]; internet: boolean; upnp: boolean }>(
     resolve => process.once('message', resolve)) : undefined;
   if (stopping) return process.exit(0);
-  const { config, configPath } = loadOrCreateConfig(baseDir);
+  const { config, configPath, created: createdHost } = loadOrCreateConfig(baseDir);
   const manualIndex = process.argv.indexOf('--networks');
   const multi = embedded || manualIndex >= 0 || process.argv.includes('--auto') ||
     (!cli.mode && !cli.ip && config.bindIp === 'auto' && !process.env.VC_BIND_IP);
@@ -136,8 +136,8 @@ async function main(): Promise<void> {
     manualIndex >= 0 ? (process.argv[manualIndex + 1] || '').split(',') : undefined) : [];
   const addresses = choices.map(c => c.address);
   if (options) {
-    config.serverName = options.name;
-    if (options.renew || (options.password && options.password !== config.password)) {
+    if (createdHost || options.name !== 'Мой сервер') config.serverName = options.name;
+    if (options.renew || (options.password && !timingSafeEqual(digest(options.password),digest(config.password)))) {
       renewAccess(config, options.password || undefined);
     }
     saveConfig(configPath, config);
@@ -157,9 +157,9 @@ async function main(): Promise<void> {
 
   const security = await resolveSecurity(baseDir, config);
   const capabilities = {
-    protocolVersion: 3,
+    protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.5.1',
+    version: '1.7.2',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -235,8 +235,36 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   const sessions = new Map<string, ClientSession>();
 
-  function getRoomsSnapshot() {
-    const participants = Array.from(sessions.values()).map((s) => s.state);
+  let mod = moderation(config);
+  const policy=rules(config);
+  function admit(s:ClientSession,r:RoomDefinition){
+    return policy(s.state.identity,s.role).allows(r)&&(!r.limit||s.voice===r.id||[...sessions.values()].filter(x=>x.voice===r.id).length<r.limit);
+  }
+  function limits(id:string,role:Role){
+    const p=policy(id,role), r=mod.applies(id,role);
+    return {mic:!!r?.mic||!p.can('speak'),screen:!!r?.screen||!p.can('share')};
+  }
+  async function syncRights(){
+    const remove=new Set<string>(), update=new Set<string>();
+    for(const [id,s] of sessions){
+      if(!s.voice)continue;
+      if(!config.rooms.some(r=>r.id===s.voice&&policy(id,s.role).allows(r))){
+        remove.add(id);s.voice=undefined;s.state.roomId=null;
+        s.ws.send(JSON.stringify({type:'move',room:null}));
+      }else update.add(id);
+    }
+    if(remove.size)await mod.enforce(remove,true);
+    if(update.size)await mod.enforce(update,false,limits);
+  }
+  function people() {
+    return Array.from(sessions.values()).map(s => {
+      const r = limits(s.state.identity,s.role);
+      const p=policy(s.state.identity,s.role);
+      return { ...s.state, badges:p.ids,rank:p.rank,role: s.role, mic: !!r?.mic, screen: !!r?.screen,
+        muted: !!r?.mic || s.state.muted, streaming: !r?.screen && s.state.streaming };
+    });
+  }
+  function getRoomsSnapshot(participants=people()) {
     return config.rooms.map((room) => ({
       ...room,
       participants: participants.filter((p) => p.roomId === room.id),
@@ -244,15 +272,22 @@ async function main(): Promise<void> {
   }
 
   function broadcastState(): void {
-    const payload = JSON.stringify({
-      type: 'state',
+    const users=people();
+    const payload = JSON.stringify({ users,badges:config.badges,ownerStyle:config.ownerStyle,categories:config.categories,
+      type: 'state', startedAt,
       serverName: config.serverName,
-      rooms: getRoomsSnapshot(),
-      onlineCount: sessions.size,
+      rooms: getRoomsSnapshot(users),
+      onlineCount: sessions.size, expires: config.expires,
     });
     for (const session of sessions.values()) {
       if (session.ws.readyState === WebSocket.OPEN) {
         session.ws.send(payload);
+        const r = limits(session.state.identity, session.role);
+        const flags = JSON.stringify({ type: 'limits', mic: !!r?.mic, screen: !!r?.screen });
+        if (flags !== session.lastLimits && (session.lastLimits || r?.mic || r?.screen)) {
+          session.lastLimits = flags;
+          session.ws.send(flags);
+        }
       }
     }
   }
@@ -296,18 +331,19 @@ async function main(): Promise<void> {
     failedAuthMap.delete(ip);
   }
 
-  function roleOf(value: unknown) {
-    if (typeof value !== 'string' || !value || Date.now() >= config.expires) return null;
-    if (value === config.owner) return 'owner';
-    if (value === config.admin) return 'admin';
-    return value === config.password ? 'guest' : null;
+  function credential(value: unknown): Role | null {
+    if (typeof value !== 'string' || !value || value.length > 256) return null;
+    const hash = digest(value);
+    const owner = timingSafeEqual(hash, digest(config.owner));
+    const guest = timingSafeEqual(hash, digest(config.password));
+    return owner && !config.ownerId ? 'owner' : guest ? 'guest' : null;
   }
-
-  function mayEdit(req: IncomingMessage, bodyPassword?: string) {
-    const value = req.headers['x-vc-password'] ?? bodyPassword;
-    const role = roleOf(value);
-    if (!role) recordAuthFailure(getRemoteIp(req));
-    return role === 'admin' || role === 'owner';
+  function expired(value: unknown) {
+    return Boolean(config.expires && Date.now() >= config.expires && credential(value)) ||
+      (typeof value === 'string' && !credential(value) && config.expired?.includes(digest(value).toString('hex')));
+  }
+  function roleOf(value: unknown) {
+    return config.expires && Date.now() >= config.expires ? null : credential(value);
   }
 
   function isAuthorized(req: IncomingMessage, bodyPassword?: string): boolean {
@@ -321,6 +357,230 @@ async function main(): Promise<void> {
       recordAuthFailure(ip);
     }
     return ok;
+  }
+
+  let busy = false;
+  function log(actor: Role, action: string, target: string) {
+    config.history.unshift({ time: Date.now(), actor, action, target });
+    config.history.length = Math.min(config.history.length, 100);
+    saveConfig(configPath, config);
+  }
+  function hostChanged() {
+    const host = security.domain || nodeIp;
+    if (embedded && process.connected) process.send?.({ event: 'changed', name: config.serverName,
+      invite: security.invite(host, lan), ownerInvite: security.invite(host, lan, config.ownerId ? config.password : config.owner),
+      expires: config.expires });
+  }
+  async function manage(req: IncomingMessage, res: ServerResponse) {
+    const b = await readJsonBody<{ password?: string; action: string; identity?: string; name?: string;
+      code?:string;category?:string;ticket?:string;badge?:string;rights?:string[];color?:string;separate?:boolean;before?:string;allowed?:string[];limit?:number;
+      room?: string; days?: 0 | 7 | 30; enabled?: boolean; blockIp?: boolean }>(req);
+    const caller=[...sessions.values()].find(s=>s.ticket===b.ticket&&s.ip===getRemoteIp(req)&&s.ws.readyState===WebSocket.OPEN);
+    const actor=caller?.role;
+    const fail = (error: string, status = 400) => sendJson(res, status, { ok: false, error });
+    if(!caller||!actor)return fail('Войдите на сервер.',403);
+    const access=policy(caller.state.identity,actor);
+    const needed:Record<string,string>={category:'rooms',rename:'server',badge:'roles',assign:'roles',dropBadge:'roles',sortBadge:'roles',room:'rooms',create:'rooms',delete:'rooms',access:'rooms',sort:'rooms',days:'invites',rotate:'invites',unban:'ban'};
+    if(b.action!=='list'&&!access.can(needed[b.action]||b.action))return fail('Недостаточно прав.',403);
+    const snapshot = () => sendJson(res, 200, { ok: true, days: config.days, expires: config.expires,
+      history: access.can('journal')?config.history:[], people:people(),
+      restrictions: (access.can("ban")||access.can("mic")||access.can("screen")?config.restrictions:[]).map(({ ip, ...r }) => ({ ...r, rank:policy(r.identity,r.role).rank, blockIp: !!ip })) });
+    if (b.action === 'list') return snapshot();
+    if (busy) return fail('Дождитесь завершения предыдущего действия.', 409);
+    busy = true;
+    try {
+      const name = typeof b.name === 'string' ? b.name.trim() : '';
+      const id = b.identity || '';
+      if(b.action==='ownerStyle'){
+        if(actor!=='owner'||!name||name.length>32||typeof b.color!=='string'||!/^#[\da-f]{6}$/i.test(b.color))return fail('Проверьте права, имя и цвет.',403);
+        config.ownerStyle={id:'owner',name,color:b.color,separate:b.separate===true,rights:[]};
+        log(actor,'Изменена роль владельца',name);
+      }else if(b.action==='prepareTransfer'||b.action==='transfer'){
+        const target=sessions.get(id);
+        if(actor!=='owner'||!target||target===caller||target.role==='owner'||target.ws.readyState!==WebSocket.OPEN)return fail('Передача недоступна.',403);
+        if(b.action==='prepareTransfer'){
+          caller.transfer={id,code:randomUUID(),until:Date.now()+60000};
+          return sendJson(res,200,{ok:true,code:caller.transfer.code});
+        }
+        const check=caller.transfer;
+        delete caller.transfer;
+        if(!check||check.id!==id||check.code!==b.code||check.until<Date.now())return fail('Подтвердите передачу заново.',403);
+        const next={...config,ownerId:id,owner:randomBytes(32).toString('base64url'),
+          restrictions:config.restrictions.filter(r=>r.identity!==id),
+          history:[{time:Date.now(),actor,action:'Передано владение',target:target.state.name+' · '+id.slice(0,8)},...config.history].slice(0,100)};
+        saveConfig(configPath,next);
+        Object.assign(config,next);
+        const old=new Set<string>();
+        for(const [key,s] of sessions)if(s.role==='owner'){
+          old.add(key);s.role='guest';sessions.delete(key);s.ws.close(4007,'Transferred');
+        }
+        target.role='owner';
+        const ticket=mod.tickets.get(id);
+        if(ticket)ticket.role='owner';
+        hostChanged();broadcastState();
+        sendJson(res,200,{ok:true});
+        await mod.enforce(old,true).catch(()=>livekit.restart());
+        await syncRights().catch(()=>livekit.restart());
+        return;
+      }else if(b.action==='category'){
+        const room=config.rooms.find(r=>r.id===b.room);
+        if(!room||name.length>32)return fail('Проверьте название категории.');
+        room.category=name||undefined;
+        config.categories=[...new Set(config.rooms.map(r=>r.category).filter((v):v is string=>!!v))];
+        log(actor,'Категория комнаты',room.name+' · '+(name||'Без категории'));
+      }else if (['badge','assign','dropBadge','sortBadge'].includes(b.action)) {
+        const pos=config.badges.findIndex(r=>r.id===b.badge);
+        const item=config.badges[pos];
+        if ((b.badge && !item) || (item && pos<=access.rank)) return fail('Роль выше ваших прав.',403);
+        if (b.action==='assign') {
+          const user=sessions.get(id);
+          if (!item || item.id==='all'|| !user || policy(id,user.role).rank<=access.rank ||
+            item.rights.some(p=>!access.can(p))) return fail('Недостаточно прав.',403);
+          const ids=new Set(config.members[id]);
+          if(b.enabled) ids.add(item.id); else ids.delete(item.id);
+          config.members[id]=[...ids];
+          log(actor,b.enabled?'Назначена роль':'Снята роль',user.state.name+' · '+item.name);
+        } else if(b.action==='badge') {
+          if(!name||name.length>32||!Array.isArray(b.rights)||b.rights.some(p=>!rights.includes(p)||!access.can(p))||
+             (b.color && !/^#[a-fA-F0-9]{6}$/.test(b.color)) || (!item && config.badges.length>=32)) return fail('Проверьте название и права.');
+          if(actor!=='owner' && (item?.id==='all'||item?.rights.some(p=>!access.can(p)))) return fail('Недостаточно прав.',403);
+          const next={id:item?.id||randomUUID(),name,color:b.color||'',separate:b.separate===true,rights:[...new Set(b.rights)]};
+          if(item) config.badges[pos]=next; else config.badges.splice(-1,0,next);
+          log(actor,'Настройки роли',name);
+        } else {
+          if(!item||item.id==='all'||actor!=='owner') return fail('Недостаточно прав.',403);
+          if(b.action==='sortBadge'){
+            const to=config.badges.findIndex(r=>r.id===b.before);
+            if(to<0||to===config.badges.length-1)return fail('Неверная позиция');
+            config.badges.splice(pos,1);config.badges.splice(to,0,item);
+          } else {
+            config.badges.splice(pos,1);
+            for(const k of Object.keys(config.members)) config.members[k]=config.members[k].filter(x=>x!==item.id);
+            for(const room of config.rooms) if(room.allowed?.includes(item.id)){
+              room.allowed=room.allowed.filter(x=>x!==item.id);
+              if(!room.allowed.length)room.allowed=['closed'];
+            }
+          }
+          log(actor,b.action==='sortBadge'?'Порядок ролей':'Удалена роль',item.name);
+        }
+        await syncRights();
+      } else if(b.action==='create'){
+        if(!name||name.length>32||config.rooms.length>=20)return fail('Проверьте название или количество комнат.');
+        config.rooms.push({id:randomUUID(),name});
+        log(actor,'Создана комната',name);
+      } else if(['delete','sort','access'].includes(b.action)){
+        const room=config.rooms.find(r=>r.id===b.room);
+        if(!room)return fail('Нет комнаты');
+        if(b.action==='delete'){
+          if(config.rooms.length===1)return fail('Нужна хотя бы одна комната.');
+          config.rooms=config.rooms.filter(r=>r!==room);
+          log(actor,'Удалена комната',room.name);
+          if((await mod.service.listRooms([room.id])).length)await mod.service.deleteRoom(room.id);
+          for(const s of sessions.values())if(s.voice===room.id){s.voice=undefined;s.state.roomId=null;}
+        }else if(b.action==='sort'){
+          const to=config.rooms.findIndex(r=>r.id===b.before);
+          if(to<0)return fail('Нет комнаты');
+          room.category=config.rooms[to].category;
+          config.rooms.splice(config.rooms.indexOf(room),1);config.rooms.splice(to,0,room);
+          log(actor,'Порядок комнат',room.name);
+        }else{
+          if(!Number.isInteger(b.limit)||b.limit!<0||b.limit!>999||!Array.isArray(b.allowed)||b.allowed.some(x=>x!=='closed'&&!config.badges.some(r=>r.id===x)))return fail('Проверьте ограничения.');
+          room.limit=b.limit;room.allowed=b.allowed;
+          log(actor,'Доступ в комнату',room.name);
+          await syncRights();
+        }
+      } else if(b.action==='move'||b.action==='disconnect'){
+        const s=sessions.get(id);
+        if(!s||policy(id,s.role).rank<=access.rank)return fail('Недостаточно прав.',403);
+        const dest=b.action==='move'?config.rooms.find(r=>r.id===b.room):undefined;
+        if(b.action==='move'&&(!dest||!admit(s,dest)))return fail('Нет доступа или мест.');
+        s.voice=dest?.id;s.state.roomId=null;
+        await mod.enforce(new Set([id]),true);
+        s.ws.send(JSON.stringify({type:'move',room:dest?.id||null}));
+        log(actor,dest?'Перемещение':'Отключение от голоса',s.state.name+(dest?' → '+dest.name:''));
+      } else if (b.action === 'rename' || b.action === 'room') {
+        const room = config.rooms.find(r => r.id === b.room);
+        if (!name || name.length > (b.action === 'room' ? 32 : 48)) return fail('Проверьте название.');
+        if (b.action === 'room') {
+          if (!room) return fail('Комната не найдена.');
+          room.name = name;
+          log(actor, 'Переименована комната', name);
+        } else {
+          config.serverName = name;
+          log(actor, 'Изменено название сервера', name);
+          hostChanged();
+        }
+      } else if (b.action === 'days') {
+        if (b.days !== 0 && b.days !== 7 && b.days !== 30) return fail('Проверьте срок.');
+        if (config.days !== b.days) {
+          config.days = b.days;
+          config.expires = expiry(b.days);
+          log(actor, 'Срок приглашений', b.days ? b.days + ' дн.' : 'Бессрочно');
+          hostChanged();
+        }
+      } else if (b.action === 'rotate') {
+        if (actor !== 'owner') return fail('Только для владельца.', 403);
+        renewAccess(config);
+        log(actor, 'Заменены приглашения', config.serverName);
+        for (const s of sessions.values()) s.ws.close(4005, 'Revoked');
+        sessions.clear();
+        mod = moderation(config);
+        hostChanged();
+        if (!embedded) {
+          console.log('Новое приглашение: ' + security.invite(security.domain || nodeIp, lan));
+          if (!config.ownerId && process.argv.includes('--owner')) console.log('Владелец: ' + security.invite(security.domain || nodeIp, lan, config.ownerId ? config.password : config.owner));
+
+        }
+        livekit.restart();
+        return sendJson(res, 200, { ok: true, password: config.ownerId ? config.password : config.owner, mediaKey: config.mediaKey });
+      } else {
+        const s = sessions.get(id);
+        const t = mod.tickets.get(id);
+        const old = mod.rule(id);
+        const role = s?.role ?? t?.role ?? old?.role;
+        if (!role || access.rank>=policy(id,role).rank || old?.role==="owner")
+          return fail('Участник недоступен или недостаточно прав.', 403);
+        const entry: Restriction = { ...old, identity: id, name: s?.state.name ?? t?.name ?? old!.name, role };
+        const ids = new Set([id]);
+        const labels = { mic: 'Микрофон', screen: 'Показ экрана' };
+        let action: string;
+        switch (b.action) {
+          case 'kick': action = 'Исключение'; break;
+          case 'ban':
+            entry.banned = true;
+            if (b.blockIp === true) {
+              entry.ip = s?.ip ?? t?.ip;
+              if (!entry.ip) return fail('Адрес недоступен.');
+              for (const [k,v] of [...sessions, ...mod.tickets])
+                if (v.ip === entry.ip && !policy(k,v.role).admin && access.rank<policy(k,v.role).rank && !superior(v.role,role)) ids.add(k);
+            }
+            action = entry.ip ? 'Блокировка с IP' : 'Блокировка';
+            break;
+          case 'unban':
+            delete entry.banned; delete entry.ip; action = 'Разблокировка'; break;
+          case 'mic': case 'screen':
+            if (typeof b.enabled !== 'boolean') return fail('Выберите действие.');
+            entry[b.action] = b.enabled;
+            action = labels[b.action] + (b.enabled ? ' запрещён' : ' разрешён');
+            break;
+          default: return fail('Неизвестное действие.');
+        }
+        config.restrictions = config.restrictions.filter(r => r.identity !== id);
+        if (entry.banned || entry.mic || entry.screen) config.restrictions.push(entry);
+        log(actor, action, entry.name);
+        const remove = b.action === 'ban' || b.action === 'kick';
+        if (remove) for (const key of ids) {
+          sessions.get(key)?.ws.close(b.action === 'ban' ? 4004 : 4003, 'Removed');
+          sessions.delete(key);
+        }
+        if (b.action !== 'unban') {
+          try { await mod.enforce(ids, remove,limits); }
+          catch { broadcastState(); return fail('Не удалось применить действие в голосовой комнате. Повторите попытку.', 503); }
+        }
+      }
+      broadcastState();
+      snapshot();
+    } finally { busy = false; }
   }
 
   const { httpServer, listener } = createEndpoints(security, async (req, res) => {
@@ -407,6 +667,10 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/manage') {
+        await manage(req, res);
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/auth') {
         const ip = getRemoteIp(req);
         if (isRateLimited(ip)) {
@@ -416,6 +680,10 @@ async function main(): Promise<void> {
         const body = await readJsonBody<{ password?: string; encryptedMedia?: boolean }>(req);
         if (body.encryptedMedia !== true) {
           sendJson(res, 403, { ok: false, error: 'Обновите Spoke и вставьте свежее приглашение целиком.' });
+          return;
+        }
+        if (expired(req.headers['x-vc-password'] ?? body.password)) {
+          sendJson(res, 403, { ok: false, error: 'Срок приглашения истёк.' });
           return;
         }
         if (!isAuthorized(req, body.password)) {
@@ -471,6 +739,7 @@ async function main(): Promise<void> {
         }
         const body = await readJsonBody<{
           password?: string;
+          ticket?:string;
           roomId?: string;
           identity?: string;
           displayName?: string;
@@ -481,6 +750,10 @@ async function main(): Promise<void> {
           return;
         }
 
+        if (expired(req.headers['x-vc-password'] ?? body.password)) {
+          sendJson(res, 403, { ok: false, error: 'Срок приглашения истёк.' });
+          return;
+        }
         if (!isAuthorized(req, body.password)) {
           sendJson(res, 401, { ok: false, error: 'Неверный пароль сервера' });
           return;
@@ -495,6 +768,24 @@ async function main(): Promise<void> {
           return;
         }
 
+        const role = config.ownerId===identity?'owner':roleOf(req.headers['x-vc-password'] ?? body.password)!;
+        const current = sessions.get(identity);
+        const dest=config.rooms.find(r=>r.id===roomId);
+        if (!current||current.ticket!==body.ticket||!dest||!admit(current,dest)){
+          sendJson(res,403,{ok:false,error:'Нет доступа к комнате или все места заняты.'});return;
+        }
+        if (identity.length > 80 || mod.blocked(identity, ip, role) ||
+            (current && (current.role !== role || current.ip !== ip)) ||
+            (mod.tickets.has(identity) && superior(mod.tickets.get(identity)!.role, role))) {
+          sendJson(res, 403, { ok: false, error: 'Вход для этого участника запрещён.' }); return;
+        }
+        if(current.voice&&current.voice!==roomId){
+          await mod.enforce(new Set([identity]),true);
+          if(sessions.get(identity)!==current||!admit(current,dest)||!config.rooms.includes(dest)){
+            sendJson(res,403,{ok:false,error:'Комната недоступна.'});return;
+          }
+        }
+        current.voice=roomId;
         const roomExists = config.rooms.some((r) => r.id === roomId);
         if (!roomExists) {
           sendJson(res, 404, { ok: false, error: 'Комната не найдена' });
@@ -504,14 +795,12 @@ async function main(): Promise<void> {
         const at = new AccessToken(config.apiKey, config.apiSecret, {
           identity,
           name: displayName,
-          ttl: '5m',
+          ttl: '5m', metadata: mod.issue(identity, displayName, ip, role),
         });
         at.addGrant({
           roomJoin: true,
           room: roomId,
-          canPublish: true,
-          canSubscribe: true,
-          canPublishData: false,
+          ...mod.permissions(limits(identity,role)),
         });
 
         const token = await at.toJwt();
@@ -521,57 +810,6 @@ async function main(): Promise<void> {
           ...capabilities,
           roomId,
         });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/rooms') {
-        const body = await readJsonBody<{ password?: string; name?: string }>(req);
-        if (!mayEdit(req, body.password)) {
-          sendJson(res, 403, { ok: false, error: 'Только владелец и администратор могут создавать комнаты.' });
-          return;
-        }
-        const name = (body.name || '').trim().slice(0, 32);
-        if (!name) {
-          sendJson(res, 400, { ok: false, error: 'Введите название комнаты' });
-          return;
-        }
-        if (config.rooms.length >= 20) {
-          sendJson(res, 400, { ok: false, error: 'Максимум 20 комнат' });
-          return;
-        }
-        const newRoom: RoomDefinition = {
-          id: slugifyRoomId(name),
-          name,
-          isDefault: false,
-        };
-        config.rooms.push(newRoom);
-        saveConfig(configPath, config);
-        broadcastState();
-        console.log(`[Rooms] Создана комната "${name}" (${newRoom.id})`);
-        sendJson(res, 200, { ok: true, room: newRoom, rooms: getRoomsSnapshot() });
-        return;
-      }
-
-      if (req.method === 'DELETE' && url.pathname.startsWith('/api/rooms/')) {
-        if (!mayEdit(req)) {
-          sendJson(res, 403, { ok: false, error: 'Только владелец и администратор могут удалять комнаты.' });
-          return;
-        }
-        const roomId = decodeURIComponent(url.pathname.slice('/api/rooms/'.length));
-        const target = config.rooms.find((r) => r.id === roomId);
-        if (!target) {
-          sendJson(res, 404, { ok: false, error: 'Комната не найдена' });
-          return;
-        }
-        if (target.isDefault || config.rooms.length <= 1) {
-          sendJson(res, 400, { ok: false, error: 'Базовую комнату удалить нельзя' });
-          return;
-        }
-        config.rooms = config.rooms.filter((r) => r.id !== roomId);
-        saveConfig(configPath, config);
-        broadcastState();
-        console.log(`[Rooms] Удалена комната "${target.name}" (${roomId})`);
-        sendJson(res, 200, { ok: true, rooms: getRoomsSnapshot() });
         return;
       }
 
@@ -586,13 +824,26 @@ async function main(): Promise<void> {
     socket.on('error', () => socket.destroy());
     const route = req.url?.split('?')[0] ?? '';
     if (req.method !== 'GET' || (req.headers.origin && req.headers.origin !== 'vcapp://app')) return socket.destroy();
-    if (isSignalPath(route, true)) return relaySignal(req, socket, head, config.livekitPort);
+    if (isSignalPath(route, true)) {
+      const url = new URL('https://localhost' + req.url);
+      const raw = url.searchParams.get('access_token') || req.headers.authorization?.replace(/^Bearer /i, '') || '';
+      const gate = mod;
+      if (url.searchParams.getAll('access_token').length > 1 || (req.headers.authorization && url.searchParams.has('access_token'))) return socket.destroy();
+      void gate.accept(raw, getRemoteIp(req)).then(ok => {
+        if (ok && gate === mod && !socket.destroyed) relaySignal(req, socket, head, config.livekitPort);
+        else socket.destroy();
+      }).catch(() => socket.destroy());
+      return;
+    }
     if (route !== '/ws') return socket.destroy();
     wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
   });
 
   const alive = new WeakSet<WebSocket>();
   const heartbeat = setInterval(() => {
+    for (const [id,t] of mod.tickets) {
+      if (!sessions.has(id) && Date.now() - t.lastSeen > 15 * 60_000) mod.tickets.delete(id);
+    }
     for (const ws of wss.clients) {
       if (!alive.delete(ws)) ws.terminate();
       else if (ws.readyState === WebSocket.OPEN) ws.ping();
@@ -612,6 +863,8 @@ async function main(): Promise<void> {
     ws.on('error', () => ws.terminate());
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
+    const nonce=randomBytes(32).toString('hex');
+    ws.send(JSON.stringify({type:'challenge',nonce}));
     const deadline = setTimeout(() => ws.terminate(), 8000);
     ws.once('close', () => clearTimeout(deadline));
     ws.once('message', raw => {
@@ -621,14 +874,24 @@ async function main(): Promise<void> {
       const identity = typeof hello?.identity === 'string' ? hello.identity.trim().slice(0, 80) : '';
       const name = typeof hello?.name === 'string' ? hello.name.trim().slice(0, 32) : 'Участник';
       if (isRateLimited(ip)) return ws.close(4029, 'Rate limited');
+      if (expired(hello?.password)) return ws.close(4006, 'Expired');
       if (hello?.type !== 'hello' || !identity || !isAuthorized(req, hello?.password)) {
         return ws.close(4001, 'Unauthorized');
       }
-      registerSession(ws, identity, name);
+      try{
+        const pub=Buffer.from(hello.pub,'base64');
+        const key=createPublicKey({key:pub,format:'der',type:'spki'});
+        if(key.asymmetricKeyType!=='ed25519'||createHash('sha256').update(pub).digest('hex')!==identity||
+          !verify(null,Buffer.from('Spoke/1.7/'+nonce+':'+(security.fingerprint||security.domain)),key,Buffer.from(hello.proof,'base64')))throw Error();
+      }catch{return ws.close(4001,'Upgrade required');}
+      const role = config.ownerId===identity?'owner':roleOf(req.headers['x-vc-password'] ?? hello.password)!;
+      const prior = sessions.get(identity) ?? mod.tickets.get(identity);
+      if (mod.blocked(identity,ip,role) || (prior && superior(prior.role,role))) return ws.close(4004,'Blocked');
+      registerSession(ws, identity, name, role, ip);
     });
   });
 
-  function registerSession(ws: WebSocket, identity: string, name: string) {
+  function registerSession(ws: WebSocket, identity: string, name: string, role: Role, ip: string) {
 
     // Replace existing session with same identity if reconnecting
     const prev = sessions.get(identity);
@@ -640,7 +903,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const session: ClientSession = {
+    const session: ClientSession = { role, ip, ticket:randomUUID(),voice:prev?.voice,
       ws,
       state: {
         identity,
@@ -655,6 +918,7 @@ async function main(): Promise<void> {
       },
     };
     sessions.set(identity, session);
+    ws.send(JSON.stringify({type:'ticket',ticket:session.ticket}));
     console.log(`[Lobby] Подключился: ${name} (${identity})`);
     broadcastState();
 
@@ -682,7 +946,8 @@ async function main(): Promise<void> {
           const prevRoom = session.state.roomId;
           const prevStream = session.state.streaming;
 
-          if (msg.roomId !== undefined) session.state.roomId = msg.roomId;
+          if (msg.roomId===null || msg.roomId===session.voice)session.state.roomId=msg.roomId??null;
+          if(msg.roomId===null && prevRoom && session.voice===prevRoom){session.voice=undefined;mod.tickets.delete(identity);}
           if (msg.muted !== undefined) session.state.muted = Boolean(msg.muted);
           if (msg.deafened !== undefined) session.state.deafened = Boolean(msg.deafened);
           if (msg.streaming !== undefined) {
@@ -729,6 +994,8 @@ async function main(): Promise<void> {
 
     ws.on('close', () => {
       if (sessions.get(identity)?.ws === ws) {
+        const ticket = mod.tickets.get(identity);
+        if (ticket) ticket.lastSeen = Date.now();
         sessions.delete(identity);
         console.log(`[Lobby] Отключился: ${session.state.name}`);
         broadcastState();
@@ -753,13 +1020,13 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.5.1 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.7.2 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
-  console.log(`  Вход до:                ${new Date(config.expires).toLocaleString('ru-RU')}`);
+  console.log(`  Вход до:                ${config.expires ? new Date(config.expires).toLocaleString('ru-RU') : 'бессрочно'}`);
   console.log(`  Приглашение для всех:   ${inviteString}`);
-  if (!embedded && process.argv.includes('--owner')) console.log('  Только для владельца: ' + security.invite(security.domain || nodeIp, lan, config.owner));
-  if (!embedded && process.argv.includes('--admin')) console.log('  Для администратора: ' + security.invite(security.domain || nodeIp, lan, config.admin));
+  if (!embedded && !config.ownerId && process.argv.includes('--owner')) console.log('  Только для владельца: ' + security.invite(security.domain || nodeIp, lan, config.ownerId ? config.password : config.owner));
+
   if (isPublicMode) {
     console.log(`  Запасной вход на этом ПК: ${security.invite('127.0.0.1')}`);
   }
@@ -803,8 +1070,8 @@ async function main(): Promise<void> {
     process.on('message', (message) => { if (message === 'shutdown') void shutdown(); });
     process.send({ event: 'ready', port: config.apiPort, fingerprint: security.fingerprint,
       ...(embedded ? { invite: inviteString, addresses, publicMode: isPublicMode, name: config.serverName,
-        ownerInvite: security.invite(security.domain || nodeIp, lan, config.owner),
-        adminInvite: security.invite(security.domain || nodeIp, lan, config.admin), expires: config.expires,
+        ownerInvite: security.invite(security.domain || nodeIp, lan, config.ownerId ? config.password : config.owner),
+        expires: config.expires,
         warning: !addresses.length && !isPublicMode ? 'Нет активной сети. Доступ только с этого компьютера.' :
           isPublicMode ? 'Проверьте доступ извне. Роутер и брандмауэр могут блокировать вход.' : '' } : {}) });
   }

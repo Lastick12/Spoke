@@ -86,6 +86,10 @@ async function run() {
     window.setContentSize(1000, 650);
     assert.equal((await status()).phase, 'idle');
     assert.equal(fs.existsSync(path.join(profile,'host')), false);
+    assert.equal(await js("document.querySelector('.join-brand small').textContent"),require('../client/package.json').version);
+    await capture('17-login');
+    fs.mkdirSync(path.join(profile,'host'));
+    fs.writeFileSync(path.join(profile,'host','server-config.json'),JSON.stringify({apiPort:28310,livekitPort:28311,tcpPort:28312,udpPort:28313}));
     await click('.host-trigger');
     await until(title('.host-start'), 'server form');
     await capture('10-host');
@@ -115,7 +119,52 @@ async function run() {
     await until(title('.room-item'), 'host lobby');
     await click('.room-item');
     await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'host voice', 30000);
+    window.setContentSize(1280,760);
     await capture('12-call');
+    await click('.members .member-row');
+    await until(title('.person-card'),'profile');
+    await click('.person-card button');
+    window.setContentSize(960,640);
+    await delay(200);
+    assert.ok(await js("document.querySelector('.call-dock').getBoundingClientRect().bottom<=innerHeight+1"));
+    window.setContentSize(1280,760);
+    await js("document.querySelectorAll('.room-item')[1].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
+    assert.ok(!await js("document.querySelector('.room-popup').textContent.includes('Создать комнату')"));
+    await click('.room-popup .mod-danger');
+    await until(title('.delete-room'),'direct room confirmation');
+    assert.equal(await js("!!document.querySelector('.manage')"),false);
+    await click('.delete-room .btn-danger');
+    await until("document.querySelectorAll('.room-item').length===3",'room removed');
+    await click('.server-title');
+    await click('.manage-open');
+    await until(title('.manage input[type=text]'), 'manage server');
+    await fill('.manage input[type=text]', 'Клуб друзей');
+    await click('.manage form button');
+    await until("document.querySelector('.server-title strong')?.textContent === 'Клуб друзей'", 'live rename');
+    await click('.manage-tabs button:nth-child(6)');
+    await until(title('.role-list'), 'roles');
+    await fill('.manage fieldset input[type=text]','Друзья');
+    await click('.manage fieldset .btn-primary');
+    await until("document.querySelector('.role-list')?.textContent.includes('Друзья')",'new role');
+    await click('.role-list button:first-child');
+    await fill('.manage fieldset input[type=text]','Капитан');
+    await click('.manage fieldset .btn-primary');
+    await until("document.querySelector('.members summary')?.textContent.includes('Капитан')",'owner rename');
+    await capture('17-roles');
+    console.log('PASS profile, room menu, owner style');
+    await click('.manage-tabs button:nth-child(3)');
+    await click('.manage div.manage-tabs button:last-child');
+    await until("document.querySelector('.manage p')?.textContent.includes('до отзыва')", 'unlimited');
+    await click('.manage .mod-danger');
+    await click('.manage .btn-danger');
+    await until("!document.querySelector('.manage') && document.querySelector('.server-sub')?.textContent.includes('В сети')", 'rotate and rejoin', 20000);
+    const changed = await status();
+    assert.equal(changed.expires, 0);
+    assert.ok(new URL(changed.invite).hash !== invite.hash);
+    await delay(2400);
+    await click('.room-item');
+    await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'voice after rotation', 30000);
+    console.log('PASS management, live rotation and voice');
     await click('.host-trigger');
     await until(title('.host-stop'), 'server controls');
     await click('.host-stop');
@@ -202,7 +251,7 @@ async function run() {
     await fill('#vc-address', spare.invite.replace('127.0.0.1', 'localhost'));
     await click('.connect-form button[type=submit]');
     await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'backup saved');
-    await click('.server-bar button[title="Выйти с сервера"]');
+    await click('.server-title'); await click('.server-bar button[title="Выйти с сервера"]');
     await until(title('.spare'), 'saved backup');
     await click('.spare');
     await until(title('.spare.marked'), 'opt in backup');
@@ -250,6 +299,26 @@ async function run() {
     await until(title('.share-options'), 'screen share');
     await plain();
     await click('.modal-header button');
+  }
+  if (process.env.VC_TEST_MOD) {
+    const host=await require('./server-fixture.cjs').signed(vc,new URL(vc.ownerInvite).searchParams.get('p'));
+    const identity=host.state.users.find(p=>p.identity!==host.identity).identity;
+    const moderate = (action, enabled) => vc.request('/api/manage', {
+      ticket:host.ticket,identity, action, enabled,
+    });
+    for (const [action,enabled] of [['mic',true],['screen',true],['screen',false],['mic',false]]) {
+      const result = await moderate(action,enabled);
+      assert.equal(result.status, 200, result.data.error);
+      await delay(350);
+    }
+    await until(inVoice, 'still connected');
+    assert.equal((await moderate('kick')).status,200);
+    await until("document.querySelector('.error-box')?.textContent.includes('исключили')", 'kick');
+    await delay(3000);
+    assert.equal(await js("!!document.querySelector('.voice-status-state')"),false);
+    host.ws.close();
+    console.log('PASS live moderation and kick');
+    return;
   }
   console.log('PASS voice', await js("document.querySelector('.connection-summary').textContent"));
   const checkMediaRoute = async () => {
@@ -325,7 +394,7 @@ async function run() {
   await until("!document.querySelector('.voice-status-bar')", 'leave voice');
   await delay(4400);
   assert.equal(await js("!!document.querySelector('.voice-status-bar')"), false);
-  await click('.server-bar button[title="Выйти с сервера"]');
+  await click('.server-title'); await click('.server-bar button[title="Выйти с сервера"]');
   await until(title('.server-choice'), 'saved servers');
   await until(title('.connect-form .segmented'), 'developer login');
   if (direct) {

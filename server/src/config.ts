@@ -1,3 +1,4 @@
+import { defaults, type Badge } from './roles.js';
 import { protect, unprotect } from './vault.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -7,6 +8,9 @@ export interface RoomDefinition {
   id: string;
   name: string;
   isDefault?: boolean;
+  category?: string;
+  allowed?: string[];
+  limit?: number;
 }
 
 export interface CertificateFiles {
@@ -15,7 +19,21 @@ export interface CertificateFiles {
   keyFile: string;
 }
 
+export type Role = 'owner' | 'admin' | 'guest';
+export interface Restriction {
+  identity: string; name: string; role: Role; ip?: string;
+  banned?: boolean; mic?: boolean; screen?: boolean;
+}
 export interface ServerConfig {
+  ownerId?: string;
+  ownerStyle: Badge;
+  categories: string[];
+  badges: Badge[];
+  members: Record<string,string[]>;
+  days: 0 | 7 | 30;
+  restrictions: Restriction[];
+  history: { time: number; actor: Role; action: string; target: string }[];
+  expired?: string[];
   serverName: string;
   password: string;
   owner: string;
@@ -58,16 +76,25 @@ export function renewAccess(config: ServerConfig, password?: string) {
   config.admin = secret();
   config.mediaKey = secret();
   config.apiSecret = secret();
-  config.expires = Date.now() + 7 * 86400_000;
+  config.expires = expiry(config.days);
 }
+
+export const expiry = (days: number) => days ? Date.now() + days * 86400_000 : 0;
+export const digest = (s: string) => crypto.createHash('sha256').update(s).digest();
 
 export function loadOrCreateConfig(baseDir: string) {
   const configPath = getConfigPath(baseDir);
   const created = !fs.existsSync(configPath);
   const parsed: Partial<ServerConfig> & { protectedSecrets?: string } = created ? {} :
     JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-  const keys = parsed.protectedSecrets ? unprotect<Pick<ServerConfig, 'password' | 'admin' | 'owner' | 'apiKey' | 'apiSecret' | 'mediaKey' | 'expires'>>(parsed.protectedSecrets) : undefined;
+  const keys = parsed.protectedSecrets ? unprotect<Pick<ServerConfig, 'password' | 'admin' | 'owner' | 'apiKey' | 'apiSecret' | 'mediaKey' | 'expires' | 'expired' | 'ownerId'>>(parsed.protectedSecrets) : undefined;
   const config: ServerConfig = {
+    ownerId:keys?.ownerId,
+    ownerStyle:parsed.ownerStyle??{id:'owner',name:'Владелец',color:'#ffcd76',separate:true,rights:[]},
+    categories:parsed.categories??[],
+    badges: parsed.badges ?? structuredClone(defaults), members: parsed.members ?? {},
+    days: parsed.days === 0 || parsed.days === 30 ? parsed.days : 7,
+    restrictions: parsed.restrictions ?? [], history: parsed.history ?? [], expired: keys?.expired,
     serverName: parsed.serverName || 'Голосовой сервер',
     bindIp: parsed.bindIp || 'auto',
     apiPort: parsed.apiPort || 7890,
@@ -80,7 +107,8 @@ export function loadOrCreateConfig(baseDir: string) {
     apiSecret: keys?.apiSecret || '', password: keys?.password || '',
     admin: keys?.admin || '', owner: keys?.owner || '', mediaKey: keys?.mediaKey || '', expires: keys?.expires || 0,
   };
-  if (!keys || !Number.isFinite(config.expires) || config.expires <= Date.now()) {
+  if (!keys || !Number.isFinite(config.expires) || (config.expires !== 0 && config.expires <= Date.now())) {
+    if (keys) config.expired = [keys.password, keys.admin, keys.owner].map(v => digest(v).toString('hex'));
     // Migrate old hosts with a fresh API secret. Never trust a previous runtime YAML.
     renewAccess(config, !keys && !parsed.apiSecret ? parsed.password : undefined);
   }
@@ -89,8 +117,8 @@ export function loadOrCreateConfig(baseDir: string) {
 }
 
 export function saveConfig(configPath: string, config: ServerConfig) {
-  const { password, admin, owner, mediaKey, apiKey, apiSecret, expires, ...settings } = config;
-  const keys = { password, admin, owner, mediaKey, apiKey, apiSecret, expires };
+  const { password, admin, owner, mediaKey, apiKey, apiSecret, expires, expired, ownerId, ...settings } = config;
+  const keys = { password, admin, owner, mediaKey, apiKey, apiSecret, expires, expired, ownerId };
   const snapshot = JSON.stringify(keys);
   const old = cache.get(config);
   const blob = old?.snapshot === snapshot ? old.blob : protect(keys);

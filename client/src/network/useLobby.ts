@@ -1,5 +1,5 @@
 import { useEffect, useState, type MutableRefObject } from 'react';
-import type { RoomInfo, ServerSession } from '../types';
+import type { Badge, ParticipantPresence, RoomInfo, ServerSession } from '../types';
 import { asWebSocket } from './endpoints';
 import { retryDelay } from './policy';
 
@@ -8,6 +8,13 @@ export function useLobby(
   announce: () => void, identity: string, name: MutableRefObject<{ displayName: string }>,
   setRooms: (rooms: RoomInfo[]) => void, setCount: (v: number) => void,
 ) {
+  const [ownerStyle,setOwnerStyle]=useState<Badge>({id:'owner',name:'Владелец',color:'#ffcd76',rights:[],separate:true});
+  const [users,setUsers]=useState<ParticipantPresence[]>([]);
+  const [badges,setBadges]=useState<Badge[]>([]);
+  const [move,setMove]=useState<{room:string|null}|null>(null);
+  const [restart, setRestart] = useState(0);
+  const [serverName, setServerName] = useState('');
+  const [limits, setLimits] = useState({ mic: false, screen: false });
   const [connected, setConnected] = useState(false);
   const [problem, setProblem] = useState('');
   const [offlineAt, setOfflineAt] = useState<number | null>(null);
@@ -15,8 +22,12 @@ export function useLobby(
   useEffect(() => {
     setConnected(false);
     setProblem('');
+    setUsers([]);setBadges([]);setMove(null);
+    setServerName('');
+    setLimits({ mic: false, screen: false });
     setOfflineAt(null);
     if (!session) return;
+    let instance: number | undefined;
     let active = true;
     let failures = 0;
     let retry: number | undefined;
@@ -40,6 +51,16 @@ export function useLobby(
         wsRef.current = null;
         clearInterval(timer);
         setConnected(false);
+        if(code===4007){
+          terminal=true;setOfflineAt(null);setProblem('Владение передано. Войдите заново по гостевой ссылке.');return;
+        }
+        if (code >= 4003 && code <= 4006) {
+          terminal = true;
+          setOfflineAt(null);
+          setProblem(['Вас исключили. Можно войти снова вручную.', 'Вход на сервер заблокирован.',
+            'Приглашения заменены. Попросите новую ссылку.', 'Срок приглашения истёк.'][code - 4003]);
+          return;
+        }
         if (code === 4001 || code === 4002 || code === 4029) {
           terminal = true;
           setProblem(code === 4001 ? 'Пароль изменился. Войдите заново с новым приглашением.'
@@ -62,7 +83,7 @@ export function useLobby(
       }, 5000);
       ws.onopen = () => {
         if (!isCurrent()) return ws.close();
-        if (!legacy) ws.send(JSON.stringify({
+        if (!legacy && !session.secureRoles) ws.send(JSON.stringify({
           type: 'hello', identity, password: session.password, name: name.current.displayName,
         }));
       };
@@ -70,15 +91,29 @@ export function useLobby(
         if (!isCurrent()) return;
         try {
           const message = JSON.parse(String(event.data));
+          if(message.type==='challenge'&&session.secureRoles){
+            void window.vcAPI!.prove(message.nonce+':'+(session.fingerprint||new URL(session.baseUrl).hostname)).then(proof=>{
+              if(isCurrent())ws.send(JSON.stringify({type:'hello',identity,password:session.password,name:name.current.displayName,...proof}));
+            }).catch(()=>ws.close(4001));
+          }
+          if(message.type==='ticket')session.ticket=message.ticket;
+          if(message.type==='move')setMove({room:message.room});
           if (message.type === 'pong' || message.type === 'state') seen = Date.now();
+          if (message.type === 'limits') setLimits({ mic: !!message.mic, screen: !!message.screen });
           if (message.type !== 'state' || !Array.isArray(message.rooms)) return;
           if (!welcomed) {
+            if (instance && message.startedAt && message.startedAt !== instance) setRestart(n => n + 1);
+            instance = message.startedAt;
             welcomed = true;
             failures = 0;
             setConnected(true);
             setOfflineAt(null);
             announce();
           }
+          if (typeof message.serverName === 'string') setServerName(message.serverName);
+          if(message.ownerStyle?.id==='owner')setOwnerStyle(prev=>JSON.stringify(prev)===JSON.stringify(message.ownerStyle)?prev:message.ownerStyle);
+          if(Array.isArray(message.users))setUsers(message.users);
+          if(Array.isArray(message.badges))setBadges(prev=>JSON.stringify(prev)===JSON.stringify(message.badges)?prev:message.badges);
           setRooms(message.rooms);
           setCount(message.onlineCount ?? 0);
         } catch { /* ignore invalid messages */ }
@@ -99,5 +134,5 @@ export function useLobby(
     };
   }, [session, wsRef, identity, name, setRooms, setCount, announce]);
 
-  return { connected, problem, offlineAt };
+  return { connected, problem, offlineAt, limits, serverName, restart, users, badges, move, ownerStyle };
 }

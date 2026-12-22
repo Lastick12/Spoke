@@ -218,6 +218,10 @@ export async function superviseLiveKit(
   };
   watch();
   return {
+    restart() {
+      if (!stopping && !timer && !pending) current.process.kill();
+      else if (!stopping && !timer) void pending?.then(() => current.process.kill());
+    },
     online: () => !stopping && !timer && current.process.exitCode === null && !current.process.signalCode,
     async stop() {
       stopping = true;

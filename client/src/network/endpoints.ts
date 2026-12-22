@@ -1,7 +1,7 @@
 import type { RoomInfo, SavedServer, ServerSession } from '../types';
 import { normalizeServerUrl } from '../settings';
 
-export type Access = Pick<SavedServer, 'address' | 'password' | 'fingerprint' | 'lan' | 'mediaKey'>;
+export type Access = {room?:string} & Pick<SavedServer, 'address' | 'password' | 'fingerprint' | 'lan' | 'mediaKey'>;
 export type Login = { session: ServerSession; rooms: RoomInfo[] };
 
 export class ServerError extends Error {
@@ -61,7 +61,7 @@ export async function login(access: Access, signal?: AbortSignal): Promise<Login
     session: {
       baseUrl, password: access.password, serverName: data.serverName || 'Голосовой сервер',
       fingerprint: access.fingerprint, protocolVersion, turn: secure ? getRelay(data.turn) : null,
-      mediaKey: access.mediaKey, role: data.role, guestPassword: data.guestPassword,
+      room:access.room,secureRoles:data.secureRoles===true,management: data.management === true, mediaKey: access.mediaKey, role: data.role, guestPassword: data.guestPassword,
       savedAddress, inviteAddress: invite.origin, lan: data.lan ?? access.lan,
     },
     rooms: data.rooms,
@@ -69,6 +69,7 @@ export async function login(access: Access, signal?: AbortSignal): Promise<Login
 }
 
 export function describeConnectionError(err: unknown, secure: boolean, devMode = false): string {
+  if (err instanceof ServerError && err.message === 'Срок приглашения истёк.') return err.message;
   if (!devMode && err instanceof Error) {
     if (/отпечат|сертификат|приглашени|инвайт|HTTPS|vcs:|защищённ/i.test(err.message))
       return 'Не удалось подтвердить адрес сервера. Попросите новое приглашение и вставьте его целиком.';

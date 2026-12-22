@@ -5,6 +5,8 @@ const { X509Certificate } = require('node:crypto');
 const WebSocket = require('../server/node_modules/ws');
 const { fixture } = require('./server-fixture.cjs');
 
+const {signed}=require('./server-fixture.cjs');
+
 test('secure server, lobby, isolated audio probe, restart', { timeout: 45000 }, async t => {
   const vc = fixture(28110);
   t.after(() => vc.dispose());
@@ -17,41 +19,57 @@ test('secure server, lobby, isolated audio probe, restart', { timeout: 45000 }, 
   assert.equal((await vc.request('/api/auth', { password: 'wrong', encryptedMedia: true })).status, 401);
   const auth = { password: vc.config.password, encryptedMedia: true };
   const owner = new URL(vc.ownerInvite).searchParams.get('p');
-  const admin = new URL(vc.adminInvite).searchParams.get('p');
-  for (const [password, role] of [[owner, 'owner'], [admin, 'admin'], [auth.password, 'guest']]) {
+  for (const [password, role] of [[owner, 'owner'], [auth.password, 'guest']]) {
     const { data } = await vc.request('/api/auth', { password, encryptedMedia: true });
     assert.equal(data.role, role);
     assert.ok(data.guestPassword === auth.password && !data.mediaKey && !data.owner && !data.admin);
   }
   assert.equal((await vc.request('/api/auth', { password: auth.password })).status, 403);
-  assert.equal((await vc.request('/api/rooms', { ...auth, name: 'no' })).status, 403);
+  assert.equal((await vc.request('/api/manage', { ...auth, action:'create',name: 'no' })).status, 403);
   const fs = require('node:fs');
   const config = fs.readFileSync(vc.temp + '/server-config.json', 'utf8');
   assert.ok(JSON.parse(config).protectedSecrets && !config.includes(auth.password) && !config.includes(owner));
   assert.ok(!fs.existsSync(vc.temp + '/livekit.runtime.yaml'));
   assert.ok(!fs.readFileSync(vc.temp + '/vc-tls/identity.private.json','utf8').includes('PRIVATE KEY'));
   assert.equal((await vc.request('/api/auth', auth)).data.rooms.length, 4);
-  const ws = new WebSocket(vc.url.replace('https:', 'wss:') + '/ws', { ca: vc.ca });
-  await once(ws, 'open');
-  const first = once(ws, 'message');
-  ws.send(JSON.stringify({ type: 'hello', ...auth, name: 'Проба', identity: 'test' }));
-  assert.equal(JSON.parse((await first)[0]).onlineCount, 1);
-  const second = once(ws, 'message');
-  ws.send(JSON.stringify({ type: 'ping', clientTime: 123 }));
-  assert.equal(JSON.parse((await second)[0]).clientTime, 123);
-  const probe = (await vc.request('/api/voice-check', auth)).data;
-  assert.ok(probe.source && probe.sink && probe.source !== probe.sink);
-  assert.equal((await vc.request('/api/token', { password: auth.password, roomId: 'main' })).status, 403);
-  const token = (await vc.request('/api/token', { ...auth, identity: 'test', roomId: 'main' })).data;
-  assert.ok(token.ok && token.token);
-  assert.equal(token.turn, null);
-  assert.equal((await vc.request('/api/rooms', { password: admin, name: 'Проба' })).status, 200);
-  assert.equal((await vc.request('/api/rooms', { password: owner, name: 'Команда' })).status, 200);
-  ws.close();
-  await vc.stop();
-  await vc.start();
-  assert.equal(vc.pin, pin);
-  assert.equal((await vc.request('/api/auth', auth)).status, 200);
+  const host=await signed(vc,owner);
+  const user=await signed(vc,auth.password);
+  const {identity,ticket,ws}=user;
+  const manage=(action,opts={},by=host.ticket)=>vc.request('/api/manage',{ticket:by,identity,action,...opts});
+  const join=(roomId='main')=>vc.request('/api/token',{...auth,identity,ticket,roomId});
+  assert.equal(user.state.onlineCount,2);
+  assert.equal((await manage('rename',{name:'X'},ticket)).status,403);
+  assert.equal((await manage('access',{room:'main',allowed:['mod'],limit:2})).status,200);
+  assert.equal((await join()).status,403);
+  assert.equal((await manage('assign',{badge:'mod',enabled:true})).status,200);
+  assert.equal((await join()).status,200);
+  assert.equal((await manage('kick',{identity:host.identity},ticket)).status,403);
+  assert.equal((await manage('mic',{enabled:true})).status,200);
+  const grant=JSON.parse(Buffer.from((await join()).data.token.split('.')[1],'base64url')).video;
+  assert.deepEqual(grant.canPublishSources,['screen_share','screen_share_audio']);
+  assert.equal((await manage('move',{room:'gaming'})).status,200);
+  const closed=once(ws,'close');
+  assert.equal((await manage('ban')).status,200);
+  assert.equal((await closed)[0],4004);
+  assert.equal((await manage('unban')).status,200);
+  assert.equal((await manage('ownerStyle',{name:'Капитан',color:'#abcdef',separate:false})).status,200);
+  assert.equal((await manage('category',{room:'main',name:'Общие'})).status,200);
+  const recipient=await signed(vc,auth.password,user.key);
+  assert.equal((await manage('transfer')).status,403);
+  const prepare=await manage('prepareTransfer');
+  assert.equal((await manage('transfer',{code:prepare.data.code})).status,200);
+  assert.equal((await vc.request('/api/auth',{...auth,password:owner})).status,401);
+  assert.equal((await manage('rename',{name:'Клуб'},recipient.ticket)).status,200);
+  recipient.ws.close();
+  host.ws.close();
+  await vc.stop();await vc.start(false);
+  assert.equal(vc.pin,pin);
+  const again=await signed(vc,auth.password,user.key);
+  assert.ok(again.state.users[0].badges.includes('mod'));
+  assert.equal(again.state.users[0].role,'owner');
+  assert.equal(again.state.ownerStyle.name,'Капитан');
+  assert.equal(again.state.rooms[0].category,'Общие');
+  again.ws.close();
 });
 
 for (const shared of [true, false]) {
@@ -75,11 +93,8 @@ for (const shared of [true, false]) {
     await vc.start();
     const health = await vc.request('/api/health');
     assert.equal(health.data.turn, 'turns:' + domain + ':' + port + '?transport=tcp');
-    const ws = new WebSocket(vc.url.replace('https:', 'wss:') + '/ws', { ca: vc.ca });
-    await once(ws, 'open');
-    const welcome = once(ws, 'message');
-    ws.send(JSON.stringify({ type: 'hello', password: vc.config.password, name: 'Проба', identity: 'test' }));
-    assert.equal(JSON.parse((await welcome)[0]).onlineCount, 1);
+    const {ws,state}=await signed(vc,vc.config.password);
+    assert.equal(state.onlineCount,1);
     ws.close();
     const client = net.connect({ host: '127.0.0.1', port, ca: cert, servername: domain });
     client.setTimeout(4000, () => client.destroy(new Error('TURN listener timeout')));

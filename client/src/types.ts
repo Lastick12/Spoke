@@ -1,6 +1,8 @@
 export type TransportMode = 'auto' | 'tcp';
 export type Route = TransportMode | 'relay';
+export interface Badge {id:string;name:string;color:string;separate:boolean;rights:string[]}
 export interface ServerSession {
+  secureRoles?:boolean; ticket?:string; room?:string;
   baseUrl: string;
   serverName: string;
   password: string;
@@ -8,6 +10,7 @@ export interface ServerSession {
   lan?: string;
   mediaKey?: string;
   protocolVersion: number;
+  management?: boolean;
   role?: "owner" | "admin" | "guest";
   guestPassword?: string;
   savedAddress: string;
@@ -31,6 +34,10 @@ export interface UpdateManifest {
 }
 
 export interface ParticipantPresence {
+  badges?:string[]; rank?:number;
+  role?: ServerSession['role'];
+  mic?: boolean;
+  screen?: boolean;
   identity: string;
   name: string;
   roomId: string | null;
@@ -43,6 +50,8 @@ export interface ParticipantPresence {
 }
 
 export interface RoomInfo {
+  category?:string;
+  limit?:number; allowed?:string[];
   id: string;
   name: string;
   isDefault?: boolean;
@@ -144,7 +153,6 @@ export interface HostStatus {
   phase: 'idle' | 'starting' | 'running' | 'stopping' | 'error';
   name?: string;
   invite?: string;
-  adminInvite?: string;
   ownerInvite?: string;
   expires?: number;
   addresses?: string[];
@@ -155,6 +163,7 @@ export interface HostStatus {
 
 export interface VcElectronAPI {
   hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
+  prove: (nonce:string) => Promise<{pub:string;proof:string}>;
   copyInvite: (value: string) => Promise<void>;
   hostStatus: () => Promise<HostStatus>;
   startHost: (options: HostOptions) => Promise<void>;

@@ -87,7 +87,7 @@ export function HostPanel({ onUse, onStop, disabled }: Props) {
             <div className="host-state"><i className="dot-online"/>Сервер работает</div>
             <p className="help-text">{state.publicMode ? 'Доступ из интернета включён.' : 'Доступ из интернета выключен.'}
               {' '}Сервер продолжит работать в свёрнутом окне и остановится при выходе из Spoke.</p>
-            {state.expires && <p className="help-text">Вход по приглашениям до {new Date(state.expires).toLocaleString('ru-RU')}. Чтобы отозвать их раньше, остановите сервер и замените приглашения при запуске.</p>}
+            {state.expires !== undefined && <p className="help-text">{state.expires ? 'Вход до ' + new Date(state.expires).toLocaleString('ru-RU') : 'Бессрочные приглашения'}. Срок можно изменить в управлении сервером.</p>}
             {state.warning && <p className="host-warning">{state.warning}</p>}
             {confirm ? <>
               <strong>Остановить сервер и отключить всех участников?</strong>
@@ -98,21 +98,13 @@ export function HostPanel({ onUse, onStop, disabled }: Props) {
             </> : <>
               <p className="help-text">Одно приглашение для всех сетей. Оно содержит пароль, отправляйте его только друзьям.</p>
               <div className="host-actions">
-                <button className="btn-ghost host-copy" onClick={async () => {
+                {onUse && <button className="btn-ghost host-copy" onClick={async () => {
                   try { await api.copyInvite(state.invite!); setCopied(true); }
                   catch { setError('Не удалось скопировать приглашение.'); }
-                }}>{copied ? <Check size={16}/> : <Copy size={16}/>}{copied ? 'Скопировано' : 'Скопировать приглашение'}</button>
+                }}>{copied ? <Check size={16}/> : <Copy size={16}/>}{copied ? 'Скопировано' : 'Скопировать приглашение'}</button>}
                 {onUse && <button className="btn-primary host-join" onClick={() => { close(); onUse(state.ownerInvite || state.invite!); }}>Подключиться</button>}
               </div>
-              {state.adminInvite && <details>
-                <summary>Дать права администратора</summary>
-                <p className="help-text">Администратор сможет создавать и удалять комнаты. Передавайте эту ссылку только доверенному человеку.</p>
-                <button className="btn-ghost" onClick={async event => {
-                  const button = event.currentTarget;
-                  try { await api.copyInvite(state.adminInvite!); button.textContent = 'Скопировано'; }
-                  catch { setError('Не удалось скопировать приглашение.'); }
-                }}>Скопировать приглашение администратора</button>
-              </details>}
+
               <button className="link-btn host-stop" onClick={() => setConfirm(true)}>Остановить сервер</button>
             </>}
           </> : <form className="host-form" onSubmit={e => { e.preventDefault(); void submit(); }}>

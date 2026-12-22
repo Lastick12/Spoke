@@ -28,7 +28,6 @@ import {
   Wifi,
   Tv,
   Radio,
-  Link2,
   Check,
   Download,
   Loader2,
@@ -41,6 +40,11 @@ import {
 import { HostPanel } from './components/HostPanel';
 import { ConnectScreen } from './components/ConnectScreen';
 import { ScreenShareModal } from './components/ScreenShareModal';
+import {Members,badgeColor,RoomAccess} from './components/Roles';
+import {Dialog} from './components/Dialog';
+import {DevicePicker} from './components/DevicePicker';
+import {Folder, Pencil, SlidersHorizontal, AudioLines,Users,UserRoundPlus,ChevronDown,Search} from 'lucide-react';
+import { Management, Actions, canModerate } from './components/Management';
 import { SettingsModal } from './components/SettingsModal';
 import { StreamViewer } from './components/StreamViewer';
 import { MicPipeline, type ActiveDenoiserStatus } from './audio/micPipeline';
@@ -126,6 +130,24 @@ export const App: React.FC = () => {
   const [availableStreams, setAvailableStreams] = useState<AvailableStream[]>([]);
   const [watchedIdentities, setWatchedIdentities] = useState<string[]>([]);
   const [watchedTracksMap, setWatchedTracksMap] = useState<Record<string, Track | null>>({});
+  const [profile,openProfile]=useState<string>();
+  const [collapsed,fold]=useState<string[]>(()=>JSON.parse(localStorage.getItem('foldedChannels')||'[]'));
+  const [editing,editRoom]=useState<{room:RoomInfo;rename:boolean;category?:boolean}|null>(null);
+  const [deleting,askDelete]=useState<RoomInfo|null>(null);
+  const [removing,setRemoving]=useState(false);
+  const [query,search]=useState('');
+  const [menu,showMenu]=useState(false);
+  useEffect(()=>{
+    const close=()=>showMenu(false);
+    const key=(e:KeyboardEvent)=>{if(e.key==='Escape')close()};
+    window.addEventListener('click',close);window.addEventListener('keydown',key);
+    return ()=>{window.removeEventListener('click',close);window.removeEventListener('keydown',key)};
+  },[]);
+  const [roomMenu,setRoomMenu]=useState<{r?:RoomInfo;x:number;y:number}|null>(null);
+  const [membersOpen,showMembers]=useState(()=>localStorage.getItem('members')!=='hide');
+  const [dragging,setDragging]=useState<string|ParticipantPresence|null>(null);
+  const [management, setManagement] = useState<{tab?:number;room?:string;remove?:RoomInfo; ban?: ParticipantPresence } | null>(null);
+  const limitsRef = useRef({ mic: false, screen: false });
   const [inviteCopied, setInviteCopied] = useState(false);
 
   const [showShareModal, setShowShareModal] = useState(false);
@@ -335,10 +357,10 @@ export const App: React.FC = () => {
 
   // Close participant context menu on outside click or Escape
   useEffect(() => {
-    if (!contextMenu) return;
-    const onClose = () => setContextMenu(null);
+    if (!contextMenu&&!roomMenu) return;
+    const onClose = () => {setContextMenu(null);setRoomMenu(null)};
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('click', onClose);
     window.addEventListener('keydown', onKey);
@@ -346,7 +368,7 @@ export const App: React.FC = () => {
       window.removeEventListener('click', onClose);
       window.removeEventListener('keydown', onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu,roomMenu]);
 
   useEffect(() => {
     if (!settingsLoaded || !window.vcAPI) return;
@@ -364,6 +386,7 @@ export const App: React.FC = () => {
   }, [settingsLoaded, settings.muteHotkey, settings.deafenHotkey, settings.pttKey, settings.inputMode]);
 
   const toggleMute = useCallback(() => {
+    if (limitsRef.current.mic) return;
     setMuted((prev) => {
       const next = !prev;
       mutedRef.current = next;
@@ -389,7 +412,7 @@ export const App: React.FC = () => {
         mutedRef.current = true;
         setMuted(true);
         micPipelineRef.current.updateControls({ muted: true });
-      } else if (!next && mutedRef.current) {
+      } else if (!next && mutedRef.current && !limitsRef.current.mic) {
         mutedRef.current = false;
         setMuted(false);
         micPipelineRef.current.updateControls({ muted: false });
@@ -416,8 +439,10 @@ export const App: React.FC = () => {
     };
   }, [toggleMute, toggleDeafen]);
 
-  const { connected: lobbyConnected, problem: lobbyProblem, offlineAt } =
+  const { connected: lobbyConnected, problem: lobbyProblem, offlineAt, limits, restart, users,badges,move,ownerStyle, serverName: liveName } =
     useLobby(session, wsRef, sendPresence, settings.identity, settingsRef, setRooms, setOnlineCount);
+
+  limitsRef.current = limits;
 
   // Rebuild available streams list from current LiveKit room
   const refreshAvailableStreams = useCallback((room: Room | null) => {
@@ -586,9 +611,14 @@ export const App: React.FC = () => {
   );
 
   // Start / restart processed mic pipeline and publish into active LiveKit room
+  useEffect(() => {
+    if (lobbyProblem) {setManagement(null);openProfile(undefined);void leaveVoiceRoom(true);}
+  }, [lobbyProblem, leaveVoiceRoom]);
+
   const publishProcessedMic = useCallback(
     async (room: Room) => {
       const cfg = settingsRef.current;
+      if (limitsRef.current.mic) return;
       const prevTrack = publishedMicRef.current;
       if (prevTrack) {
         try {
@@ -624,7 +654,7 @@ export const App: React.FC = () => {
         },
       });
 
-      if (lkRoomRef.current !== room || manualLeaveRef.current) {
+      if (lkRoomRef.current !== room || manualLeaveRef.current || limitsRef.current.mic) {
         rawProcessedTrack.stop();
         micPipelineRef.current.stop();
         return;
@@ -938,7 +968,7 @@ export const App: React.FC = () => {
         setVoiceConnState('connecting');
         setJoinStep('Запрашиваю доступ в комнату');
         const data = await post(session.baseUrl, '/api/token', {
-          password: session.password, encryptedMedia: !!session.mediaKey, roomId,
+          ticket:session.ticket,password: session.password, encryptedMedia: !!session.mediaKey, roomId,
           identity: settingsRef.current.identity, displayName: settingsRef.current.displayName,
         }, signal);
         signal.throwIfAborted();
@@ -1035,11 +1065,52 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [session, lobbyConnected, lobbyProblem, voiceConnState, joiningRoomId, joinVoiceRoom, failedAttempts]);
 
+  const moved=useRef<typeof move>(null);
+  useEffect(()=>{
+    if(!session||!lobbyConnected)return;
+    if(move&&move!==moved.current){
+      moved.current=move;
+      if(move.room)void joinVoiceRoom(move.room,true);else void leaveVoiceRoom();
+    }else if(session.room){
+      const id=session.room;session.room=undefined;
+      void joinVoiceRoom(id);
+    }
+  },[session,move,lobbyConnected,joinVoiceRoom,leaveVoiceRoom]);
+  const lastRestart = useRef(0);
+  useEffect(() => {
+    if (lastRestart.current === restart) return;
+    lastRestart.current = restart;
+    const id = desiredRoomIdRef.current;
+    if (id && !manualLeaveRef.current && !lobbyProblem) void joinVoiceRoom(id, true);
+  }, [restart, joinVoiceRoom, lobbyProblem]);
+
+  const previouslyBlocked = useRef(false);
+  useEffect(() => {
+    const room = lkRoomRef.current;
+    if (limits.mic) {
+      mutedRef.current = true;
+      setMuted(true);
+      micPipelineRef.current.updateControls({ muted: true });
+      publishedMicRef.current?.stop();
+      publishedMicRef.current = null;
+      micPipelineRef.current.stop();
+    } else if (previouslyBlocked.current && room?.state === ConnectionState.Connected) {
+      void publishProcessedMic(room).catch(() => setVoiceError('Не удалось включить микрофон.'));
+    }
+    previouslyBlocked.current = limits.mic;
+  }, [limits.mic, publishProcessedMic]);
+  useEffect(() => {
+    if (limits.screen) {
+      setShowShareModal(false);
+      if (streamingRef.current) void stopScreenShare();
+    }
+  }, [limits.screen, stopScreenShare]);
+
   // Start or hot-swap screen share from selected window/monitor (keeps viewers connected)
   const startScreenShare = useCallback(
     async (sourceId: string, sourceName: string, preset: UserSettings['sharePreset']) => {
       setShowShareModal(false);
-      if (settingsRef.current.voiceOnly) return;
+      if (settingsRef.current.voiceOnly || limitsRef.current.screen) return;
       updateSettings({ sharePreset: preset });
 
       const room = lkRoomRef.current;
@@ -1396,37 +1467,7 @@ export const App: React.FC = () => {
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session || !newRoomName.trim()) return;
-    try {
-      const res = await fetch(`${session.baseUrl}/api/rooms`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: session.password, name: newRoomName.trim() }),
-        redirect: 'error', signal: AbortSignal.timeout(7000),
-      });
-      const data = await res.json();
-      if (data.ok && Array.isArray(data.rooms)) {
-        setRooms(data.rooms);
-      }
-      setNewRoomName('');
-      setAddingRoom(false);
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleDeleteRoom = async (roomId: string) => {
-    if (!session) return;
-    if (activeRoomId === roomId) {
-      await leaveVoiceRoom();
-    }
-    try {
-      await fetch(`${session.baseUrl}/api/rooms/${encodeURIComponent(roomId)}`, {
-        method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(7000),
-        headers: { 'X-VC-Password': session.password },
-      });
-    } catch {
-      // ignore
-    }
+    if(await command({action:'create',name:newRoomName.trim()})){setNewRoomName('');setAddingRoom(false)}
   };
 
   const switchRef = useRef<AbortController | null>(null);
@@ -1441,6 +1482,7 @@ export const App: React.FC = () => {
     setShowSettingsModal(false);
     setContextMenu(null);
     setRooms(list);
+    editRoom(null);askDelete(null);search('');setRoomMenu(null);
     setSession(next);
     if (backup) {
       mutedRef.current = true;
@@ -1464,6 +1506,8 @@ export const App: React.FC = () => {
   const handleDisconnectServer = async () => {
     switchRef.current?.abort();
     setAllowAutoConnectNow(false);
+    setManagement(null);
+    editRoom(null);askDelete(null);setRoomMenu(null);showMenu(false);
     setSession(null);
     setNotice('');
     setRooms([]);
@@ -1510,13 +1554,14 @@ export const App: React.FC = () => {
     return () => { clearTimeout(timer); abort.abort(); };
   }, [session, lobbyProblem, outage, backups, enterServer, leaveVoiceRoom]);
 
-  const handleCopyInvite = useCallback(() => {
+  const handleCopyInvite = useCallback((room?:string) => {
     if (!session) return;
     if (session.protocolVersion >= 3 && !session.guestPassword) return;
     const invite = buildInviteString(session.inviteAddress, session.guestPassword || session.password,
       session.inviteAddress === session.baseUrl || /^https:\/\/[0-9.]+(:\d+)?$/.test(session.inviteAddress)
         ? session.fingerprint : undefined, session.lan, session.mediaKey);
-    void (window.vcAPI ? window.vcAPI.copyInvite(invite) : navigator.clipboard.writeText(invite)).then(() => {
+    const link=room?invite.replace('?','?room='+encodeURIComponent(room)+'&'):invite;
+    void (window.vcAPI ? window.vcAPI.copyInvite(link) : navigator.clipboard.writeText(link)).then(() => {
       setInviteCopied(true);
       setTimeout(() => setInviteCopied(false), 1800);
     }).catch(() => setVoiceError('Не удалось скопировать приглашение.'));
@@ -1557,7 +1602,59 @@ export const App: React.FC = () => {
     );
   }
 
-  const mayManage = session.role === 'owner' || session.role === 'admin' || session.protocolVersion < 3;
+  const self=users.find(p=>p.identity===settings.identity);
+  const rank=self?.rank??999;
+  const can=(k:string)=>rank===-1||badges.some(b=>self?.badges?.includes(b.id)&&(b.rights.includes(k)||b.rights.includes('admin')));
+  const mayManage=can('rooms');
+  const firstTab=['server','rooms','invites','none','journal','roles','ban'].findIndex(k=>can(k));
+  const managementTab=firstTab>=0?firstTab:['mic','screen','move','disconnect','kick'].some(can)?3:-1;
+  const command=async(cmd:Record<string,unknown>)=>{
+    try{await post(session.baseUrl,'/api/manage',{ticket:session.ticket,...cmd});return true}
+    catch(e){setNotice(e instanceof ServerError?e.message:'Действие недоступно');return false}
+  };
+  const person=users.find(p=>p.identity===profile);
+  const grouped=[...new Set(rooms.map(r=>r.category||''))];
+  const endDrag=()=>{
+    document.querySelectorAll('.drop-no,.drop-ok').forEach(el=>el.classList.remove('drop-no','drop-ok'));
+    setDragging(null)
+  };
+  const drag=(p:ParticipantPresence)=>({
+    onClick:(e:React.MouseEvent)=>{if(!(e.target as HTMLElement).closest('input,button,label,.card-vol-row'))openProfile(p.identity)},
+    draggable:!!(can('move')&&canModerate(session,p,rank)),
+    onDragStart:(e:React.DragEvent)=>{e.stopPropagation();e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('person',p.identity);setDragging(p)},
+    onDragEnd:endDrag
+  });
+  const allowed=(r:RoomInfo,p:ParticipantPresence)=>{
+    const roles=badges.filter(b=>p.badges?.includes(b.id));
+    return (!r.limit||r.participants.length<r.limit||p.roomId===r.id)&&(p.role==='owner'||roles.some(b=>b.rights.includes('admin'))||
+      roles.some(b=>b.rights.includes('join'))&&(!r.allowed?.length||roles.some(b=>r.allowed?.includes(b.id))));
+  };
+  const roomContext=(e:React.MouseEvent,r?:RoomInfo)=>{
+    e.preventDefault();e.stopPropagation();setContextMenu(null);
+    setRoomMenu({r,x:Math.min(e.clientX,window.innerWidth-256),y:Math.max(4,Math.min(e.clientY,window.innerHeight-350))});
+  };
+  const roomActions=(r:RoomInfo)=>({
+    draggable:mayManage,
+    onDragStart:(e:React.DragEvent)=>{e.dataTransfer.setData('room',r.id);setDragging(r.id)},
+    onDragEnd:endDrag,
+    onDragOver:(e:React.DragEvent)=>{
+      if(!dragging)return;
+      const ok=typeof dragging==='string'?mayManage&&dragging!==r.id:dragging.roomId!==r.id&&allowed(r,dragging);
+      e.currentTarget.setAttribute('data-hint',ok?typeof dragging==='string'?'Переместить сюда':'Перенести участника':'Недоступно');
+      e.preventDefault();e.dataTransfer.dropEffect=ok?'move':'none';
+      e.currentTarget.classList.toggle('drop-ok',ok);
+      e.currentTarget.classList.toggle('drop-no',!ok);
+    },
+    onDragLeave:(e:React.DragEvent)=>e.currentTarget.classList.remove('drop-ok','drop-no'),
+    onDrop:(e:React.DragEvent)=>{
+      e.preventDefault();e.currentTarget.classList.remove('drop-ok','drop-no');
+      if(typeof dragging==='string')void command({action:'sort',room:dragging,before:r.id});
+      else if(dragging&&allowed(r,dragging)&&dragging.roomId!==r.id)void command({action:'move',identity:dragging.identity,room:r.id});
+      setDragging(null)
+    },
+    onContextMenu:(e:React.MouseEvent)=>roomContext(e,r)
+  });
+
   const activeParticipants: ParticipantPresence[] = currentRoom?.participants || [];
 
   const avatarColorFor = (p: { identity: string; avatarColor?: string | null }) =>
@@ -1569,37 +1666,166 @@ export const App: React.FC = () => {
     if (p.identity === settings.identity) return;
     e.preventDefault();
     e.stopPropagation();
-    const menuW = 248;
-    const menuH = 190;
+    setRoomMenu(null);
+    const menuW = 260;
+    const menuH = Math.min(490,window.innerHeight*.65+12);
     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), participant: p });
   };
 
+  const dock=(
+        <footer className="call-dock" aria-label="Управление голосом">
+          {activeRoomId && (
+            <div className="voice-status-bar">
+              <div className="voice-status-top">
+                <div>
+                  <div className={`voice-status-state ${voiceConnState !== 'connected' ? 'warn' : ''}`}>
+                    <Wifi size={13} />
+                    <span>{voiceConnState === 'connected' ? 'Голос подключён' :
+                      voiceConnState === 'reconnecting' ? 'Восстановление…' : 'Подключение…'}</span>
+                  </div>
+                  <div className="voice-status-room">
+                    {currentRoom?.name || activeRoomId} / {liveName || session.serverName}
+                  </div>
+                </div>
+                <button type="button" title="Открыть диагностику связи"
+              className={`connection-summary ${lobbyProblem ? 'bad' : !lobbyConnected || joiningRoomId || failedAttempts ||
+                (activeRoomId && voiceConnState !== 'connected') || udpLossWarning !== null ||
+                (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250 ? 'unstable' : ''}`}
+              onClick={() => { setNetworkTab(true); setShowSettingsModal(true); }}>
+              {activeRoomId ? <AudioLines size={17} /> : session.protocolVersion >= 2 ? <ShieldCheck size={15} /> : <Wifi size={15} />}
+              {lobbyProblem ? 'Нет связи' : joiningRoomId ? 'Подключение' : !lobbyConnected || failedAttempts > 0 ||
+                (activeRoomId && voiceConnState !== 'connected') ? 'Восстановление' :
+                !settings.devMode ? session.protocolVersion < 2 ? 'Без защиты' :
+                  udpLossWarning !== null || (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250
+                    ? 'Есть перебои' : 'На связи' :
+                activeRoomId ? (netStats.protocol === '—' ? 'Голос' : netStats.protocol) : session.protocolVersion >= 2 ? 'HTTPS' : 'HTTP'}
+              {settings.devMode && activeRoomId && voiceConnState === 'connected' && netStats.rttMs !== null && <span>{netStats.rttMs} мс</span>}
+            </button>
+                <button
+                  type="button"
+                  className="icon-btn danger"
+                  onClick={() => void leaveVoiceRoom()}
+                  title="Отключиться от голоса"
+                >
+                  <PhoneOff size={19} />
+                </button>
+              </div>
+
+              <div className="voice-actions">
+                {isStreaming ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      disabled={limits.screen} onClick={() => setShowShareModal(true)}
+                      title="Сменить окно или качество без закрытия у зрителей"
+                    >
+                      <RefreshCw size={13} /> Сменить
+                    </button>
+                    <button type="button" className="btn-danger btn-xs" onClick={() => void stopScreenShare()}>
+                      <MonitorOff size={13} /> Стоп
+                    </button>
+                  </>
+                ) : settings.voiceOnly ? (
+                  <button type="button" className="btn-ghost btn-xs" onClick={() => updateSettings({ voiceOnly: false })}>
+                    <MonitorUp size={14} /> Разрешить показ
+                  </button>
+                ) : (
+                  <button type="button" className="btn-ghost btn-xs" disabled={limits.screen} onClick={() => setShowShareModal(true)}>
+                    <MonitorUp size={14} /> Показать экран
+                  </button>
+                )}
+                <button type="button" className={`voice-toggle ${settings.voiceOnly ? 'enabled' : ''}`}
+              aria-pressed={settings.voiceOnly}
+              title="Экономить трафик и отключить показ и просмотр экрана"
+              onClick={() => updateSettings({ voiceOnly: !settings.voiceOnly })}>
+              <Headphones size={14} /> Только голос
+            </button>
+              </div>
+            </div>
+          )}
+
+          <div className="user-dock">
+            <div className="user-info">
+              <div
+                className={`mini-avatar ${localSpeaking ? 'speaking' : ''}`}
+                style={{ backgroundColor: settings.avatarColor }}
+              >
+                {initialsOf(settings.displayName)}
+              </div>
+              <div className="user-name-wrap">
+                <strong>{settings.displayName}</strong>
+                <span>
+                  {!settings.devMode ? deafened ? 'Звук выключен' : muted ? 'Микрофон выключен'
+                    : settings.inputMode === 'ptt' ? pttPressed ? 'Говорите' : 'Голос по кнопке' : 'В сети'
+                    : settings.inputMode === 'ptt' ? `Рация (${settings.pttKey})` : activeDenoiser === 'gtcrn' ? 'GTCRN' : activeDenoiser === 'rnnoise' ? 'RNNoise' : 'Голос по порогу'}
+                </span>
+              </div>
+            </div>
+
+            <div className="dock-btns">
+              <button
+                type="button"
+                className={`icon-btn ${muted ? 'danger' : ''}`}
+                aria-pressed={muted} disabled={limits.mic} onClick={toggleMute}
+                title={`Микрофон (${settings.muteHotkey || 'без клавиши'})`}
+              >
+                {muted ? <MicOff size={19} /> : <Mic size={19} />}
+              </button>
+              <DevicePicker kind="audioinput" current={settings.inputDeviceId} choose={inputDeviceId=>updateSettings({inputDeviceId})}/>
+              <button
+                type="button"
+                className={`icon-btn ${deafened ? 'danger' : ''}`}
+                aria-pressed={deafened} onClick={toggleDeafen}
+                title={`Звук (${settings.deafenHotkey || 'без клавиши'})`}
+              >
+                {deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
+              </button>
+              <DevicePicker kind="audiooutput" current={settings.outputDeviceId} choose={outputDeviceId=>updateSettings({outputDeviceId})}/>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => { setNetworkTab(false); setShowSettingsModal(true); }}
+                title="Настройки"
+              >
+                <Settings size={19} />
+              </button>
+            </div>
+          </div>
+        </footer>
+  );
+  const matches=(v:string)=>v.toLowerCase().includes(query.trim().toLowerCase());
   return (
     <div className="app-shell">
+      {!sidebarCollapsed&&<nav className="servers" aria-label="Серверы">
+        {settings.savedServers.map(s=><button type="button" key={s.id} title={s.label} aria-current={s.address===session.savedAddress}
+          onClick={async()=>{
+            if(s.address===session.savedAddress)return;
+            try{
+              const data=await login(s);
+              await leaveVoiceRoom(true);
+              enterServer(data,{},false);
+            }catch{setNotice('Не удалось подключиться к выбранному серверу.')}
+          }}>{initialsOf(s.address===session.savedAddress?liveName||session.serverName:s.label)}</button>)}
+        <button title="Перейти к подключению" onClick={()=>void handleDisconnectServer()}><Plus size={20}/></button>
+      </nav>}
       {!sidebarCollapsed && (
       <aside className="sidebar">
         <div className="server-bar">
-          <div className="server-title">
-            <strong>{session.serverName}</strong>
-            <div className="server-sub">
-              <span className={`dot-online ${lobbyConnected ? '' : 'dot-warn'}`} />
-              <span>{lobbyProblem ? 'Сеанс завершён' : lobbyConnected ? `В сети · ${onlineCount}` : 'Восстанавливаю связь…'}</span>
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <button
-              className={`icon-btn ${inviteCopied ? 'active' : ''}`}
-              onClick={handleCopyInvite}
-              title={inviteCopied ? 'Приглашение скопировано!' : 'Скопировать приглашение с паролем'}
-            >
-              {inviteCopied ? <Check size={16} color="#22c55e" /> : <Link2 size={16} />}
-            </button>
-            <button className="icon-btn" onClick={handleDisconnectServer} title="Выйти с сервера">
-              <LogOut size={16} />
-            </button>
-          </div>
+          <button type="button" className="server-title" aria-expanded={menu} title="Меню сервера" onClick={e=>{e.stopPropagation();showMenu(!menu)}}>
+            <strong>{liveName || session.serverName}</strong><ChevronDown size={16}/>
+            <span className="server-sub">{lobbyProblem?'Сеанс завершён':lobbyConnected?'В сети · '+onlineCount:'Восстанавливаю связь…'}</span>
+          </button>
+          <button className="icon-btn" onClick={()=>handleCopyInvite()} title={inviteCopied?'Приглашение скопировано!':'Скопировать приглашение с паролем'}>
+            {inviteCopied?<Check size={18}/>:<UserRoundPlus size={18}/>}
+          </button>
+          {menu&&<div className="server-options">
+            {managementTab>=0&&session.secureRoles&&!lobbyProblem&&<button className="manage-open" onClick={()=>setManagement({tab:managementTab})}><Settings size={16}/>Управление сервером</button>}
+            {mayManage&&<button onClick={()=>setAddingRoom(true)}><Plus size={16}/>Создать комнату</button>}
+            <button className="mod-danger" onClick={()=>void handleDisconnectServer()} title="Выйти с сервера"><LogOut size={16}/>Выйти с сервера</button>
+          </div>}
         </div>
 
         <div className="rooms-section">
@@ -1631,34 +1857,37 @@ export const App: React.FC = () => {
             </form>
           )}
 
-          {rooms.map((room) => {
+          {grouped.map(category=>{
+            const list=rooms.filter(r=>(r.category||'')===category&&(matches(r.name)||matches(category)||r.participants.some(p=>matches(p.name))));
+            if(!list.length)return null;
+            const key=JSON.stringify([session.savedAddress,category]);
+            const hidden=!!category&&!query&&collapsed.includes(key);
+            return <React.Fragment key={key}>
+            {category&&<button className="category-heading" aria-expanded={!hidden}
+              onDragOver={e=>{if(typeof dragging==='string'){e.preventDefault();e.currentTarget.classList.add('drop-ok')}}}
+              onDragLeave={e=>e.currentTarget.classList.remove('drop-ok')}
+              onDrop={e=>{e.preventDefault();if(typeof dragging==='string')void command({action:'category',room:dragging,name:category});endDrag()}}
+              onClick={()=>{
+                const next=collapsed.includes(key)?collapsed.filter(k=>k!==key):[...collapsed,key];
+                fold(next);localStorage.setItem('foldedChannels',JSON.stringify(next));
+              }}><ChevronDown size={14}/>{category}<small>{list.length}</small></button>}
+            {list.filter(r=>!hidden||r.id===activeRoomId).map((room) => {
             const isActive = room.id === activeRoomId;
             return (
               <div key={room.id} className="room-block">
                 <button
                   type="button"
+                  {...roomActions(room)}
                   className={`room-item ${isActive ? 'active' : ''}`}
                   onClick={() => void joinVoiceRoom(room.id)}
                   disabled={!!joiningRoomId || !!lobbyProblem}
                 >
                   <div className="room-item-left">
                     <Volume2 size={16} />
-                    <span>{room.name}</span>
+                    <span>{room.allowed?.length?'🔒 ':''}{room.name}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    {room.participants.length > 0 && <span className="room-count">{room.participants.length}</span>}
-                    {mayManage && !room.isDefault && (
-                      <span
-                        className="icon-btn room-del"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteRoom(room.id);
-                        }}
-                        title="Удалить комнату"
-                      >
-                        <Trash2 size={13} />
-                      </span>
-                    )}
+                    {!!(room.limit||room.participants.length)&&<span className="room-count">{room.participants.length}{room.limit?'/'+room.limit:''}</span>}
                   </div>
                 </button>
 
@@ -1671,7 +1900,7 @@ export const App: React.FC = () => {
                         <div
                           key={p.identity}
                           className="member-row"
-                          onContextMenu={(e) => openParticipantMenu(e, p)}
+                          {...drag(p)} onContextMenu={(e) => openParticipantMenu(e, p)}
                           title={
                             p.streaming && p.streamTitle
                               ? `${p.name} • Показывает экран · ${p.streamTitle}${isMe ? '' : ' (правой кнопкой: громкость)'}`
@@ -1687,7 +1916,7 @@ export const App: React.FC = () => {
                             >
                               {initialsOf(p.name)}
                             </div>
-                            <span className="member-name">
+                            <span className="member-name" style={{color:badgeColor(p,badges,ownerStyle)}}>
                               {p.name}
                               {isMe ? ' (вы)' : ''}
                             </span>
@@ -1707,9 +1936,10 @@ export const App: React.FC = () => {
                 )}
               </div>
             );
-          })}
+          })}</React.Fragment>})}
         </div>
 
+        {dock}
       </aside>
       )}
 
@@ -1729,31 +1959,13 @@ export const App: React.FC = () => {
           </div>
 
           <div className="network-bar">
-            {session.mediaKey && <ShieldCheck size={17} color="#78ddb0" aria-label="Шифрование медиа включено"/>}
             <HostPanel onStop={async invite => {
               const pin = new URL(invite).searchParams.get('fp');
               if (pin && pin === session.fingerprint) await handleDisconnectServer();
             }}/>
-            <button type="button" className={`voice-toggle ${settings.voiceOnly ? 'enabled' : ''}`}
-              aria-pressed={settings.voiceOnly}
-              title="Экономить трафик и отключить показ и просмотр экрана"
-              onClick={() => updateSettings({ voiceOnly: !settings.voiceOnly })}>
-              <Headphones size={14} /> Только голос
-            </button>
-            <button type="button" title="Открыть диагностику связи"
-              className={`connection-summary ${lobbyProblem ? 'bad' : !lobbyConnected || joiningRoomId || failedAttempts ||
-                (activeRoomId && voiceConnState !== 'connected') || udpLossWarning !== null ||
-                (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250 ? 'unstable' : ''}`}
-              onClick={() => { setNetworkTab(true); setShowSettingsModal(true); }}>
-              {activeRoomId ? <Wifi size={15} /> : session.protocolVersion >= 2 ? <ShieldCheck size={15} /> : <Wifi size={15} />}
-              {lobbyProblem ? 'Нет связи' : joiningRoomId ? 'Подключение' : !lobbyConnected || failedAttempts > 0 ||
-                (activeRoomId && voiceConnState !== 'connected') ? 'Восстановление' :
-                !settings.devMode ? session.protocolVersion < 2 ? 'Без защиты' :
-                  udpLossWarning !== null || (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250
-                    ? 'Есть перебои' : 'На связи' :
-                activeRoomId ? (netStats.protocol === '—' ? 'Голос' : netStats.protocol) : session.protocolVersion >= 2 ? 'HTTPS' : 'HTTP'}
-              {settings.devMode && activeRoomId && voiceConnState === 'connected' && netStats.rttMs !== null && <span>{netStats.rttMs} мс</span>}
-            </button>
+            {session.mediaKey&&<ShieldCheck size={16} color="#78ddb0" aria-label="Шифрование медиа включено"/>}
+            {session.secureRoles&&<button title="Участники" aria-pressed={membersOpen} className="icon-btn" onClick={()=>{localStorage.setItem('members',membersOpen?'hide':'show');showMembers(!membersOpen)}}><Users size={18}/></button>}
+            <label className="quick-search"><input type="search" value={query} placeholder="Поиск" aria-label="Найти комнату или участника" onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')search('')}}/><Search size={15}/></label>
           </div>
         </header>
 
@@ -1761,6 +1973,9 @@ export const App: React.FC = () => {
           {notice && <div className="network-notice" role="status">
             <span>{notice}</span>
             <button className="icon-btn" title="Закрыть" onClick={() => setNotice('')}><X size={15} /></button>
+          </div>}
+          {!lobbyProblem && (limits.mic || limits.screen) && <div className="network-notice">
+            Ограничения сервера · {[limits.mic && 'Микрофон', limits.screen && 'Показ экрана'].filter(Boolean).join(', ')}
           </div>}
           {lobbyProblem && <div className="error-box">{lobbyProblem}
             <button className="btn-ghost btn-xs" onClick={() => void handleDisconnectServer()}>К входу</button>
@@ -1796,7 +2011,7 @@ export const App: React.FC = () => {
                     {(availableUpdate.sizeBytes / 1024 / 1024).toFixed(1)} МБ)
                   </strong>
                   <span>
-                    {availableUpdate.notes || 'Обновление скачивается прямо с сервера и перезапустит клиент за пару секунд.'}
+                    {availableUpdate.notes} При перезапуске встроенный сервер остановится, участники отключатся.
                   </span>
                 </div>
               </div>
@@ -1819,7 +2034,7 @@ export const App: React.FC = () => {
               <div className="connect-logo">
                 <Radio size={28} />
               </div>
-              <h3>{joiningRoomId || failedAttempts ? 'Подключение к голосу' : session.serverName}</h3>
+              <h3>{joiningRoomId || failedAttempts ? 'Подключение к голосу' : liveName || session.serverName}</h3>
               <p>{joiningRoomId || failedAttempts ? 'Можно отменить попытку и выбрать другую комнату.'
                 : 'Выберите комнату, чтобы начать разговор.'}</p>
               {!joiningRoomId && failedAttempts === 0 && !lobbyProblem && rooms.length > 0 &&
@@ -1901,14 +2116,14 @@ export const App: React.FC = () => {
                     <div
                       key={p.identity}
                       className={`participant-card ${speaking ? 'speaking' : ''}`}
-                      onContextMenu={(e) => openParticipantMenu(e, p)}
+                      {...drag(p)} onContextMenu={(e) => openParticipantMenu(e, p)}
                     >
                       <div className="card-top">
                         <div className="big-avatar" style={{ '--avatar': avatarColorFor(p) } as React.CSSProperties}>
                           {initialsOf(p.name)}
                         </div>
                         <div className="card-meta">
-                          <strong>
+                          <strong style={{color:badgeColor(p,badges,ownerStyle)}}>
                             {p.name}
                             {isMe ? ' (вы)' : ''}
                           </strong>
@@ -1957,118 +2172,73 @@ export const App: React.FC = () => {
                   );
                 })}
               </div>
-              {activeParticipants.length === 1 && activeParticipants[0].identity === settings.identity &&
-                !isStreaming && lobbyConnected && (
-                <button className="invite-friend btn-ghost" onClick={handleCopyInvite} title="Скопировать приглашение с паролем">
-                  {inviteCopied ? <Check size={16}/> : <Link2 size={16}/>}
-                  {inviteCopied ? 'Приглашение скопировано' : 'Скопировать приглашение'}
-                </button>
-              )}
+
             </>
           )}
         </div>
-        <footer className="call-dock" aria-label="Управление голосом">
-          {activeRoomId && (
-            <div className="voice-status-bar">
-              <div className="voice-status-top">
-                <div>
-                  <div className={`voice-status-state ${voiceConnState !== 'connected' ? 'warn' : ''}`}>
-                    <Wifi size={13} />
-                    <span>{voiceConnState === 'connected' ? 'Голос подключён' :
-                      voiceConnState === 'reconnecting' ? 'Восстановление…' : 'Подключение…'}</span>
-                  </div>
-                  <div className="voice-status-room">
-                    {currentRoom?.name || activeRoomId}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  onClick={() => void leaveVoiceRoom()}
-                  title="Отключиться от голоса"
-                >
-                  <PhoneOff size={19} />
-                </button>
-              </div>
-
-              <div className="voice-actions">
-                {isStreaming ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-ghost btn-xs"
-                      onClick={() => setShowShareModal(true)}
-                      title="Сменить окно или качество без закрытия у зрителей"
-                    >
-                      <RefreshCw size={13} /> Сменить
-                    </button>
-                    <button type="button" className="btn-danger btn-xs" onClick={() => void stopScreenShare()}>
-                      <MonitorOff size={13} /> Стоп
-                    </button>
-                  </>
-                ) : settings.voiceOnly ? (
-                  <button type="button" className="btn-ghost btn-xs" onClick={() => updateSettings({ voiceOnly: false })}>
-                    <MonitorUp size={14} /> Разрешить показ
-                  </button>
-                ) : (
-                  <button type="button" className="btn-ghost btn-xs" onClick={() => setShowShareModal(true)}>
-                    <MonitorUp size={14} /> Показать экран
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="user-dock">
-            <div className="user-info">
-              <div
-                className={`mini-avatar ${localSpeaking ? 'speaking' : ''}`}
-                style={{ backgroundColor: settings.avatarColor }}
-              >
-                {initialsOf(settings.displayName)}
-              </div>
-              <div className="user-name-wrap">
-                <strong>{settings.displayName}</strong>
-                <span>
-                  {!settings.devMode ? deafened ? 'Звук выключен' : muted ? 'Микрофон выключен'
-                    : settings.inputMode === 'ptt' ? pttPressed ? 'Говорите' : 'Голос по кнопке' : 'Включение голосом'
-                    : settings.inputMode === 'ptt' ? `Рация (${settings.pttKey})` : activeDenoiser === 'gtcrn' ? 'GTCRN' : activeDenoiser === 'rnnoise' ? 'RNNoise' : 'Голос по порогу'}
-                </span>
-              </div>
-            </div>
-
-            <div className="dock-btns">
-              <button
-                type="button"
-                className={`icon-btn ${muted ? 'danger' : ''}`}
-                aria-pressed={muted} onClick={toggleMute}
-                title={`Микрофон (${settings.muteHotkey || 'без клавиши'})`}
-              >
-                {muted ? <MicOff size={19} /> : <Mic size={19} />}
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${deafened ? 'danger' : ''}`}
-                aria-pressed={deafened} onClick={toggleDeafen}
-                title={`Звук (${settings.deafenHotkey || 'без клавиши'})`}
-              >
-                {deafened ? <HeadphoneOff size={19} /> : <Headphones size={19} />}
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => { setNetworkTab(false); setShowSettingsModal(true); }}
-                title="Настройки"
-              >
-                <Settings size={19} />
-              </button>
-            </div>
-          </div>
-        </footer>
+        {sidebarCollapsed && dock}
       </main>
+      {membersOpen && session.secureRoles && <Members owner={ownerStyle} users={users.filter(p=>matches(p.name)||rooms.some(r=>r.id===p.roomId&&matches(r.name)))} badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
+      {person&&<Dialog onClose={()=>openProfile(undefined)}>
+        <section className="modal person-card" onClick={e=>e.stopPropagation()}>
+          <div className="modal-header">
+            <div className="mini-avatar" style={{background:avatarColorFor(person)}}>{initialsOf(person.name)}</div>
+            <h2 id="dialog-title" style={{color:badgeColor(person,badges,ownerStyle)}}>{person.name}</h2>
+            <button className="icon-btn" title="Закрыть" onClick={()=>openProfile(undefined)}><X size={18}/></button>
+          </div>
+          <div className="modal-body">
+            <span>{rooms.find(r=>r.id===person.roomId)?.name||'В сети'}{person.deafened?' · Звук выключен':person.muted?' · Микрофон выключен':''}{person.streaming?' · В эфире':''}</span>
+            <div className="profile-chips">{[ownerStyle,...badges].filter(b=>b.id==='owner'?person.role==='owner':person.badges?.includes(b.id)).map(b=><span key={b.id} style={{color:b.color}}>{b.name}</span>)}</div>
+            <small>Устройство · {person.identity.slice(0,8)}</small>
+          </div>
+        </section>
+      </Dialog>}
+      {editing&&<Dialog onClose={()=>editRoom(null)}>
+        <div className="modal delete-room" onClick={e=>e.stopPropagation()}>
+          <div className="modal-header"><h2 id="dialog-title">{editing.category?'Категория комнаты':editing.rename?'Переименовать комнату':'Доступ и лимит мест'}</h2>
+            <button className="icon-btn" title="Закрыть" onClick={()=>editRoom(null)}><X size={18}/></button>
+          </div>
+          <div className="modal-body">
+            {editing.rename?<form className="manage-line" onSubmit={async e=>{
+              e.preventDefault();
+              const name=String(new FormData(e.currentTarget).get('name')).trim();
+              if(name||editing.category){await command({action:editing.category?'category':'room',room:editing.room.id,name});editRoom(null)}
+            }}>
+              <input autoFocus onFocus={e=>e.target.select()} type="text" name="name" required={!editing.category} maxLength={32} defaultValue={editing.category?editing.room.category||'':editing.room.name} placeholder="Пусто — без категории" list={editing.category?'category-list':undefined}/>
+              {editing.category&&<datalist id="category-list">{grouped.filter(Boolean).map(c=><option key={c} value={c}/>)}</datalist>}
+              <button className="btn-primary">Сохранить</button>
+            </form>:<RoomAccess expanded room={editing.room} badges={badges} run={async cmd=>{await command(cmd);editRoom(null)}}/>}
+          </div>
+        </div>
+      </Dialog>}
+      {deleting&&<Dialog onClose={()=>{if(!removing)askDelete(null)}}>
+        <div className="modal delete-room" onClick={e=>e.stopPropagation()}>
+          <div className="modal-body"><h2 id="dialog-title">Удалить комнату?</h2>
+            <p>Комната «{deleting.name}» будет удалена. Участники отключатся от голоса. Отменить удаление нельзя.</p>
+          </div>
+          <div className="modal-footer"><button className="btn-ghost" autoFocus disabled={removing} onClick={()=>askDelete(null)}>Отмена</button>
+            <button className="btn-danger" disabled={removing} onClick={async()=>{
+              setRemoving(true);await command({action:'delete',room:deleting.id});setRemoving(false);askDelete(null);
+            }}>Удалить комнату</button></div>
+        </div>
+      </Dialog>}
+      {roomMenu&&<div className="context-menu mod-actions room-popup" style={{left:roomMenu.x,top:roomMenu.y}}>
+        {roomMenu.r&&<>
+          <strong>{roomMenu.r.name}</strong>
+          <button onClick={()=>roomMenu.r!.id===activeRoomId?void leaveVoiceRoom():void joinVoiceRoom(roomMenu.r!.id)}><Volume2 size={16}/>{roomMenu.r.id===activeRoomId?'Отключиться':'Подключиться'}</button>
+          <button onClick={()=>handleCopyInvite(roomMenu.r!.id)}><UserRoundPlus size={16}/>Пригласить в комнату</button>
+          {mayManage&&<>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true})}><Pencil size={16}/>Переименовать</button>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true,category:true})}><Folder size={16}/>Категория…</button>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:false})}><SlidersHorizontal size={16}/>Доступ и лимит мест</button>
+            {rooms.length>1&&<button className="mod-danger" onClick={()=>askDelete(roomMenu.r!)}><Trash2 size={16}/>Удалить комнату…</button>}
+          </>}
+        </>}
+
+      </div>}
 
       {contextMenu && (() => {
-        const target = contextMenu.participant;
+        const target = users.find(p => p.identity === contextMenu.participant.identity) ?? contextMenu.participant;
         const vol = settings.userVolumes[target.identity] ?? 100;
         const streamVol = settings.streamVolumes[target.identity] ?? 100;
         const matchedStream = availableStreams.find((s) => s.identity === target.identity);
@@ -2089,6 +2259,18 @@ export const App: React.FC = () => {
               </div>
             </div>
 
+            <details className="profile-roles"><summary>Роли</summary>{target.role==='owner'&&<p style={{color:ownerStyle.color}}>{ownerStyle.name}</p>}
+              {badges.map((b,i)=>can('roles')&&rank<i&&b.id!=='all'&&canModerate(session,target,rank)?
+                <label key={b.id} style={{color:b.color}}><input type="checkbox" checked={target.badges?.includes(b.id)||false}
+                 onChange={e=>void command({action:'assign',identity:target.identity,badge:b.id,enabled:e.target.checked})}/> {b.name}</label>
+                :target.badges?.includes(b.id)?<p key={b.id} style={{color:b.color}}>{b.name}</p>:null)}
+            </details>
+            {canModerate(session,target,rank) && <Actions can={can} person={target} run={cmd => {
+              setContextMenu(null);
+              if (cmd.action === 'ban') setManagement({ ban: target });
+              else void post(session.baseUrl, '/api/manage', { ticket:session.ticket, ...cmd })
+                .catch(e => setVoiceError(e instanceof ServerError ? e.message : 'Не удалось применить действие.'));
+            }}/>}
             <div className="context-menu-section">
               <div className="field-row">
                 <span>Громкость голоса</span>
@@ -2142,6 +2324,17 @@ export const App: React.FC = () => {
         );
       })()}
 
+      {management && <Management owner={ownerStyle} session={session} rooms={rooms} identity={settings.identity}
+        serverName={liveName || session.serverName} initialBan={management.ban}
+        onClose={() => setManagement(null)} badges={badges} rank={rank} can={can} initialTab={management.tab??3} focusRoom={management.room} remove={management.remove}
+        rotated={async (password, mediaKey) => {
+          await leaveVoiceRoom(true);
+          const fresh = await login({ address: session.savedAddress, fingerprint: session.fingerprint,
+            lan: session.lan, password, mediaKey });
+          enterServer(fresh, {}, false);
+          setManagement(null);
+          setNotice('Приглашения заменены. Отправьте участникам новые ссылки.');
+        }}/>}
       {showShareModal && !settings.voiceOnly && (
         <ScreenShareModal devMode={settings.devMode}
           preset={settings.sharePreset}

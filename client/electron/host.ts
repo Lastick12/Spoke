@@ -9,6 +9,7 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
   let child: ChildProcess | undefined;
   let state: HostStatus = { phase: 'idle' };
   let exiting = false;
+  let updating = false;
   const publish = (next: HostStatus) => {
     state = next;
     const win = window();
@@ -20,7 +21,7 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
     if (child.connected) child.send('shutdown', () => {});
   };
   const start = (input: HostOptions) => {
-    if (child || exiting) return;
+    if (child || exiting || updating) return;
     const fail = (message: string) => publish({ phase: 'error', message, name: state.name });
     const name = input.name?.trim();
     const password = input.password?.trim();
@@ -52,16 +53,22 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
       let error = '';
       proc.on('error', () => { error = 'Не удалось запустить сервер.'; });
       proc.on('message', (msg: HostStatus & { event: string }) => {
-        if (proc !== child || state.phase !== 'starting') return;
+        if (proc !== child) return;
+        if (state.phase === 'running' && msg.event === 'changed') {
+          publish({ ...state, name: msg.name, invite: msg.invite,
+            ownerInvite: msg.ownerInvite, expires: msg.expires });
+          return;
+        }
+        if (state.phase !== 'starting') return;
         if (msg.event === 'failed') error = msg.message || 'Ошибка запуска.';
-        if (msg.event === 'ready') publish({ phase: 'running', name, invite: msg.invite,
-          ownerInvite: msg.ownerInvite, adminInvite: msg.adminInvite, expires: msg.expires,
+        if (msg.event === 'ready') publish({ phase: 'running', name: msg.name || name, invite: msg.invite,
+          ownerInvite: msg.ownerInvite, expires: msg.expires,
           addresses: msg.addresses, publicMode: msg.publicMode, warning: msg.warning });
       });
       proc.once('close', () => {
         if (proc !== child) return;
         child = undefined;
-        if (state.phase === 'stopping') publish({ phase: 'idle', name });
+        if (state.phase === 'stopping') publish({ phase: 'idle', name: state.name });
         else fail(error || 'Сервер остановился. Проверьте сеть и доступность портов.');
         if (exiting) app.quit();
       });
@@ -87,5 +94,21 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
     exiting = true;
     stop();
   });
-  return { active: () => !!child };
+  return {
+    async stopForUpdate() {
+      updating = true;
+      if (!child) return;
+      const proc = child;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          proc.off('close', closed);
+          reject(new Error('Не удалось остановить сервер. Сначала остановите свой сервер вручную.'));
+        }, 30000);
+        const closed = () => { clearTimeout(timer); resolve(); };
+        proc.once('close', closed);
+        stop();
+      });
+    },
+    cancelUpdate() { updating = false; },
+  };
 }

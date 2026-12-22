@@ -21,22 +21,22 @@ function fixture(port, overrides = {}, direct = false) {
   let child;
   let fingerprint;
   let directInvite;
-  let ownerInvite, adminInvite;
+  let ownerInvite;
   const url = 'https://127.0.0.1:' + port;
   return {
     temp, config, url,
     get pin() { return fingerprint; },
     get invite() { return directInvite; },
     get ownerInvite() { return ownerInvite; },
-    get adminInvite() { return adminInvite; },
+
     get pid() { return child?.pid; },
     get ca() { return JSON.parse(fs.readFileSync(path.join(temp, 'vc-tls/identity.private.json'), 'utf8')).cert; },
-    async start() {
+    async start(expectOwner=true) {
       const file = path.join(serverRoot, process.env.VC_TEST_SERVER ? 'server.cjs' : 'dist/server.cjs');
       const bundledNode = path.join(root, '.tools/node/node.exe');
       const nodeExe = fs.existsSync(bundledNode) ? bundledNode : (process.env.VC_NODE_EXE || 'node');
       const mode = direct ? [...(process.env.VC_TEST_MULTI ? ['--auto'] : []), '--public', '--ip', '203.0.113.7'] : ['--ip', '127.0.0.1'];
-      child = fork(file, [...mode, '--no-upnp', '--offline', '--owner', '--admin'], {
+      child = fork(file, [...mode, '--no-upnp', '--offline', '--owner'], {
         cwd: temp, silent: true, windowsHide: true,
         execPath: nodeExe, execArgv: [],
         env: { ...process.env, VC_BASE_DIR: temp, NO_PROXY: 'localhost,127.0.0.1' },
@@ -52,17 +52,17 @@ function fixture(port, overrides = {}, direct = false) {
       });
       if (ready.event !== 'ready') throw new Error('Invalid readiness response');
       fingerprint = ready.fingerprint;
-      for (let i = 0; i < 50 && !output.includes('Для администратора:'); i++) await new Promise(r => setTimeout(r, 50));
+      for (let i = 0; i < 50 && !output.includes(expectOwner?'Только для владельца:':'vcs://'); i++) await new Promise(r => setTimeout(r, 50));
       const invites = output.match(/vcs:\/\/[^\s]+/g) || [];
-      [directInvite, ownerInvite, adminInvite] = invites;
-      if (!adminInvite || !new URL(directInvite).hash) throw new Error('Missing secure invitation');
+      [directInvite, ownerInvite] = invites;
+      if ((expectOwner && !ownerInvite) || !directInvite || !new URL(directInvite).hash) throw new Error('Missing secure invitation');
       if (direct && !new URL(directInvite).searchParams.get('lan')) throw new Error('Direct test needs a LAN adapter');
       output = '';
     },
     request(pathname, body) {
       return new Promise((resolve, reject) => {
         const req = https.request(url + pathname, {
-          method: body ? 'POST' : 'GET', ca: this.ca, agent: false, timeout: 5000,
+          method: body ? 'POST' : 'GET', ca: this.ca, allowPartialTrustChain: true, agent: false, timeout: 5000,
           headers: { 'Content-Type': 'application/json' },
         }, res => {
           let data = '';
@@ -88,4 +88,17 @@ function fixture(port, overrides = {}, direct = false) {
   };
 }
 
-module.exports = { fixture, root };
+const WebSocket = require('../server/node_modules/ws');
+async function signed(vc,password,key=require('node:crypto').generateKeyPairSync('ed25519')) {
+  const crypto=require('node:crypto');
+  const pub=key.publicKey.export({format:'der',type:'spki'});
+  const identity=crypto.createHash('sha256').update(pub).digest('hex');
+  const ws=new WebSocket(vc.url.replace('https:', 'wss:')+'/ws',{ca:vc.ca,allowPartialTrustChain:true});
+  const challenge=JSON.parse((await once(ws,'message'))[0]);
+  const proof=crypto.sign(null,Buffer.from('Spoke/1.7/'+challenge.nonce+':'+vc.pin),key.privateKey);
+  const state=new Promise(resolve=>ws.on('message',raw=>{const msg=JSON.parse(raw);if(msg.type==='state')resolve(msg)}));
+  ws.send(JSON.stringify({type:'hello',identity,password,name:'Тест',pub:pub.toString('base64'),proof:proof.toString('base64')}));
+  const {ticket}=JSON.parse((await once(ws,'message'))[0]);
+  return {ws,identity,ticket,key,state:await state};
+}
+module.exports = { fixture, root, signed };

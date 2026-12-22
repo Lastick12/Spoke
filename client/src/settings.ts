@@ -154,7 +154,7 @@ export function buildInviteString(address: string, password: string, fingerprint
   return `${secure ? 'vcs' : 'vc'}://${url.hostname}:${url.port || (secure ? 443 : 80)}?${params}${mediaKey ? "#k=" + mediaKey : ""}`;
 }
 
-export function parseInviteString(raw: string): { address: string; password: string; fingerprint?: string; lan?: string; mediaKey?: string } | null {
+export function parseInviteString(raw: string): { address: string; password: string; fingerprint?: string; lan?: string; mediaKey?: string;room?:string } | null {
   const value = raw.trim();
   if (!/^vcs?:\/\//i.test(value)) return null;
   try {
@@ -168,7 +168,7 @@ export function parseInviteString(raw: string): { address: string; password: str
     const password = parsed.searchParams.get('p') || parsed.searchParams.get('password') || '';
     const lan = secure ? [parsed.searchParams.get('lan'), parsed.searchParams.get('via')]
       .filter(Boolean).join(',').split(',').slice(0, 6).join(',') || undefined : undefined;
-    return { address, password, fingerprint, lan, mediaKey: parsed.hash.slice(3) || undefined };
+    return { address, password, fingerprint, lan, ...(parsed.searchParams.get('room')?{room:parsed.searchParams.get('room')!}:{}), mediaKey: parsed.hash.slice(3) || undefined };
   } catch {
     return null;
   }

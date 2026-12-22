@@ -591,7 +591,22 @@ if (!gotLock) {
       }
       clipboard.writeText(value);
     });
-    handle('settings:load', () => loadSettingsFile());
+    const keyFile = path.join(app.getPath('userData'), 'device.dpapi');
+    function device() {
+      if (!fs.existsSync(keyFile)) {
+        const key = crypto.generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'}).toString();
+        fs.writeFileSync(keyFile, safeStorage.encryptString(key), {flag:'wx'});
+      }
+      const key = crypto.createPrivateKey(safeStorage.decryptString(fs.readFileSync(keyFile)));
+      const pub = crypto.createPublicKey(key).export({format:'der',type:'spki'});
+      return { key, pub, identity: crypto.createHash('sha256').update(pub).digest('hex') };
+    }
+    handle('settings:load', () => ({ ...loadSettingsFile(), identity: device().identity }));
+    handle('device:proof', (_, nonce:string) => {
+      if (!/^[a-f0-9]{64}:[a-z0-9.-]{1,253}$/.test(nonce)) throw Error('Invalid challenge');
+      const {key,pub}=device();
+      return {pub:pub.toString('base64'), proof:crypto.sign(null,Buffer.from('Spoke/1.7/'+nonce),key).toString('base64')};
+    });
     handle('settings:save', (_e, data: Record<string, unknown>) => {
       saveSettingsFile(data);
       return true;
@@ -660,7 +675,6 @@ if (!gotLock) {
         if (!app.isPackaged) {
           return { ok: false, error: 'Автообновление работает только в собранном Spoke.exe' };
         }
-        if (hosting.active()) return { ok: false, error: 'Перед обновлением остановите свой сервер.' };
         if (applying || _e.sender !== mainWindow?.webContents || !signedUpdate(payload.manifest, buildInfo())) {
           return { ok: false, error: 'Обновление не подписано, устарело или уже устанавливается.' };
         }
@@ -677,7 +691,7 @@ if (!gotLock) {
             signal: AbortSignal.timeout(60000),
           });
           const buf = await readPatch(res, payload.manifest);
-          if (hosting.active()) throw new Error('Перед обновлением остановите свой сервер.');
+          await hosting.stopForUpdate();
           const stamp = crypto.randomUUID();
           const zipPath = path.join(os.tmpdir(), `vc-patch-${stamp}.zip`);
           const psPath = path.join(os.tmpdir(), `vc-apply-${stamp}.ps1`);
@@ -733,9 +747,10 @@ if (!gotLock) {
           globalShortcut.unregisterAll();
           tray?.destroy();
           tray = null;
-          setTimeout(() => app.exit(0), 150);
+          setTimeout(() => app.quit(), 150);
           return { ok: true };
         } catch (err) {
+          hosting.cancelUpdate();
           applying = false;
           return { ok: false, error: err instanceof Error ? err.message : 'Ошибка загрузки обновления' };
         }
