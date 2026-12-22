@@ -1,0 +1,80 @@
+{
+  "name": "spoke-client",
+  "version": "1.5.0",
+  "license": "MIT",
+  "description": "Spoke - Portable Windows voice chat and screen sharing client",
+  "private": true,
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --target=node20 --format=cjs --loader:.ps1=text --external:electron --external:uiohook-napi --external:loopback-capture --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --target=node20 --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build:renderer": "vite build",
+    "build:host": "npm --prefix ../server run build && node -e \"require('fs').copyFileSync('../server/dist/server.cjs','dist-electron/server.cjs')\"",
+    "build": "npm run build:electron && npm run build:host && npm run build:renderer",
+    "typecheck": "tsc --noEmit",
+    "pack:win": "npm run build && electron-builder --win dir --x64"
+  },
+  "dependencies": {
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
+    "livekit-client": "^2.13.3",
+    "loopback-capture": "^5.0.0",
+    "lucide-react": "^0.487.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "uiohook-napi": "^1.5.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.6"
+  },
+  "build": {
+    "appId": "app.spoke.voice",
+    "productName": "Spoke",
+    "npmRebuild": false,
+    "directories": {
+      "output": "../release/client-build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../server/scripts",
+        "to": "host",
+        "filter": [
+          "Open-Firewall.bat",
+          "Open-Firewall.ps1"
+        ]
+      },
+      {
+        "from": "../server/bin",
+        "to": "host",
+        "filter": [
+          "livekit-server.exe",
+          "LICENSE"
+        ]
+      }
+    ],
+    "asar": false,
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    }
+  }
+}

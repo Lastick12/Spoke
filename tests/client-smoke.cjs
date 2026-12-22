@@ -1,0 +1,362 @@
+// Run using Electron. Tests use an isolated profile, virtual media and a private local SFU.
+const { app } = require('electron');
+const { fixture, root } = require('./server-fixture.cjs');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const direct = !!process.env.VC_TEST_DIRECT;
+const vc = fixture(28220, {}, direct);
+const spare = process.env.VC_TEST_BACKUP ? fixture(28230, { serverName: 'Резерв' }) : null;
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-profile-'));
+app.setPath('userData', profile);
+for (const flag of ['use-fake-device-for-media-stream', 'use-fake-ui-for-media-stream', 'mute-audio', 'no-proxy-server',
+  'allow-loopback-in-peer-connection']) {
+  app.commandLine.appendSwitch(flag);
+}
+app.disableHardwareAcceleration();
+process.argv.push('--start-hidden');
+delete process.env.VITE_DEV_SERVER_URL;
+const snapshots = path.join(root, '.test-runs', 'screens');
+fs.mkdirSync(snapshots, { recursive: true });
+fs.writeFileSync(path.join(profile, 'vc-settings.json'), JSON.stringify({
+  displayName: 'User', muteHotkey: '', deafenHotkey: '', identity: 'demo-1',
+  minimizeToTray: false, soundEffects: false, devMode: !!process.env.VC_TEST_DEV,
+}));
+const ready = new Promise(resolve => {
+  app.once('browser-window-created', (_e, window) => {
+    window.webContents.on('console-message', ({ level, message }) => {
+      if (['warning', 'error'].includes(level) && !message.includes('Electron Security Warning')) {
+        const safe = message.split('?')[0].replace(/[a-zA-Z0-9._-]{64,}/g, '<redacted>');
+        console.log('renderer:', safe.slice(0, 170));
+      }
+    });
+    window.webContents.once('did-finish-load', () => resolve(window));
+  });
+});
+require(path.join(process.env.VC_TEST_APP || path.join(root, 'client'), 'dist-electron/main.cjs'));
+
+async function run() {
+  const hosted = !!process.env.VC_TEST_HOST;
+  if (!hosted) await vc.start();
+  await spare?.start();
+  const window = await ready;
+  const js = code => window.webContents.executeJavaScript(code, true);
+  const title = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const click = selector => js(title(selector) + '.click()');
+  const until = async (condition, name, timeout = 12000) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (await js('Boolean(' + condition + ')')) return;
+      await delay(120);
+    }
+    const error = await js("document.querySelector('.error-box')?.textContent || document.querySelector('.network-notice')?.textContent");
+    throw new Error('Timeout ' + name + ' / ' + String(error || 'no UI error').split('?')[0].slice(0, 180));
+  };
+  const capture = async name => {
+    await delay(220);
+    window.webContents.invalidate();
+    await window.webContents.capturePage(undefined, { stayHidden: false });
+    await delay(250);
+    const shot = await window.webContents.capturePage();
+    if (!shot.isEmpty()) fs.writeFileSync(path.join(snapshots, name + '.png'), shot.toPNG());
+  };
+  const fill = (selector, value) => js(`(() => {
+    const input = ${title(selector)};
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  const check = async tcp => {
+    if (tcp) {
+      await click('.segmented button:last-child');
+      await until(title('.segmented button:last-child.active'), 'TCP mode');
+    }
+    await click('.link-btn');
+    await delay(120);
+    await until("!document.querySelector('.connect-form .spin')", 'end of probe', 43000);
+    const result = await js("document.querySelector('.join-feedback')?.textContent");
+    if (!result?.includes('Тестовый звук получен')) throw new Error('Audio probe: ' + await js("document.querySelector('.error-box')?.textContent"));
+    console.log('PASS', tcp ? 'TCP' : 'Auto', result);
+    if (tcp) assert.match(result, /TCP/);
+  };
+  await until(title('#vc-address'), 'login view');
+  if (hosted) {
+    const status = () => js('window.vcAPI.hostStatus()');
+    window.setContentSize(1000, 650);
+    assert.equal((await status()).phase, 'idle');
+    assert.equal(fs.existsSync(path.join(profile,'host')), false);
+    await click('.host-trigger');
+    await until(title('.host-start'), 'server form');
+    await capture('10-host');
+    assert.equal(await js("document.querySelector('.host-public').checked"), false);
+    await fill('.host-form input[type=text]', 'Клуб');
+    await click('.host-start');
+    await until(title('.host-join'), 'start server', 18000);
+    const first = await status();
+    assert.equal(first.name, 'Клуб');
+    assert.equal(first.publicMode, false);
+    const invite = new URL(first.invite);
+    const hints = [invite.searchParams.get('lan'), invite.searchParams.get('via')].filter(Boolean).join(',').split(',').filter(Boolean);
+    assert.equal(hints.join(','), first.addresses.join(','));
+    console.log('PASS automatic networks:', hints.length);
+    await capture('11-running');
+    await click('.host-panel .modal-header button');
+    for (const address of hints) {
+      const url = new URL(first.invite);
+      url.hostname = address;
+      url.searchParams.delete('lan');
+      url.searchParams.delete('via');
+      await fill('#vc-address', url.href);
+      await check(false);
+    }
+    await click('.host-trigger');
+    await click('.host-join');
+    await until(title('.room-item'), 'host lobby');
+    await click('.room-item');
+    await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'host voice', 30000);
+    await capture('12-call');
+    await click('.host-trigger');
+    await until(title('.host-stop'), 'server controls');
+    await click('.host-stop');
+    await click('.host-confirm');
+    await until(title('#vc-address'), 'leave own server');
+    for(let i=0;i<80 && (await status()).phase!=='idle';i++) await delay(150);
+    assert.equal((await status()).phase, 'idle');
+    console.log('PASS host voice and shutdown');
+    if (!hints.length) return;
+    await click('.host-trigger');
+    await click('.host-form .segmented button:last-child');
+    await until(title('.host-choice'), 'adapter list');
+    await js("document.querySelectorAll('.host-choice input').forEach((el,i) => {if (i && el.checked) el.click()})");
+    await click('.host-start');
+    await until(title('.host-join'), 'manual start', 18000);
+    const second = await status();
+    assert.equal(second.addresses.length,1);
+    assert.ok(new URL(second.invite).searchParams.get('fp') === invite.searchParams.get('fp'));
+    await click('.host-stop');
+    await click('.host-confirm');
+    await until(title('.host-start'), 'manual stop');
+    assert.equal((await status()).phase, 'idle');
+    console.log('PASS manual network and restart');
+    if (process.env.VC_TEST_QUIT) {
+      await click('.host-renew');
+      await click('.host-start');
+      await until(title('.host-join'), 'start before app quit', 18000);
+      const fresh = new URL((await status()).invite);
+      assert.ok(fresh.hash && fresh.hash !== invite.hash);
+      assert.ok(fresh.searchParams.get('p') !== invite.searchParams.get('p'));
+      console.log('PASS invite rotation before app quit');
+    }
+    return;
+  }
+  if (process.env.VC_TEST_UDP) {
+    await js(`(() => {
+      const prototype = RTCPeerConnection.prototype;
+      const add = prototype.addIceCandidate;
+      const desc = prototype.setRemoteDescription;
+      window.testAllowedTcp = false;
+      window.testLogs = [];
+      window.mediaPeers = [];
+      window.hasPublicRoute = false;
+      window.lanHint = ${JSON.stringify(direct ? new URL(vc.invite).searchParams.get('lan') : null)};
+      const local = prototype.setLocalDescription;
+      prototype.setLocalDescription = function(value) {
+        window.testLogs.push('local:' + (value.sdp?.split('\\r\\n').filter(l=>l.startsWith('a=candidate:')).map(l=>l.split(' ')[2]).join(',') || 'empty'));
+        return local.call(this, value);
+      };
+      const stats = prototype.getStats;
+      prototype.getStats = async function(...args) {
+        const report = await stats.apply(this,args);
+        for(const s of report.values()) if (s.type==='transport' && s.selectedCandidatePairId) {
+          const pair = report.get(s.selectedCandidatePairId);
+          const a = report.get(pair.localCandidateId), b = report.get(pair.remoteCandidateId);
+          window.mediaPeers.push(b.address || b.ip || 'unknown');
+          window.testLogs.push('pair:' + [a.protocol, a.candidateType, b.protocol, b.candidateType].join('-'));
+        }
+        return report;
+      };
+      prototype.addIceCandidate = function(candidate) {
+        window.testLogs.push('add:' + candidate?.candidate.split(' ')[2]);
+        if (candidate?.candidate?.includes(' 203.0.113.7 ')) window.hasPublicRoute = true;
+        if (window.lanHint && candidate?.candidate && candidate.candidate.split(' ')[4] !== window.lanHint) return Promise.resolve();
+        if (!window.testAllowedTcp && / tcp /i.test(candidate?.candidate || '')) return Promise.resolve();
+        return add.call(this, candidate);
+      };
+      prototype.setRemoteDescription = function(value) {
+        window.testLogs.push('sdp:' + value.type);
+        if (value.sdp?.includes(' 203.0.113.7 ')) window.hasPublicRoute = true;
+        if (window.lanHint && value.sdp) value = {type: value.type, sdp: value.sdp.split('\\r\\n').filter(l=>!l.startsWith('a=candidate:') || l.split(' ')[4] === window.lanHint).join('\\r\\n')};
+        if (!window.testAllowedTcp && value.sdp) value = {type: value.type, sdp: value.sdp.split('\\r\\n').filter(l => !(l.startsWith('a=candidate:') && / tcp /i.test(l))).join('\\r\\n')};
+        return desc.call(this, value);
+      };
+    })()`);
+  }
+  window.setContentSize(1000, 650);
+  const developer = !!process.env.VC_TEST_DEV;
+  const plain = async () => assert.doesNotMatch(await js("document.body.innerText"),
+    /GTCRN|RNNoise|WebRTC|Noise Gate|Push-to-Talk|TCP|UDP|TURN|HTTP|Opus|битрейт|кодек|кбит|джиттер/i);
+  if (!developer) await plain();
+  await capture('01-login');
+  if (spare) {
+    await fill('#vc-address', spare.invite.replace('127.0.0.1', 'localhost'));
+    await click('.connect-form button[type=submit]');
+    await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'backup saved');
+    await click('.server-bar button[title="Выйти с сервера"]');
+    await until(title('.spare'), 'saved backup');
+    await click('.spare');
+    await until(title('.spare.marked'), 'opt in backup');
+    await fill('#vc-address', vc.invite.split('&fp=')[0] + '&fp=' + '0'.repeat(64));
+    await click('.connect-form button[type=submit]');
+    await until(title('.error-box'), 'reject invalid pin');
+    assert.equal(await js("!!document.querySelector('.app-shell')"), false);
+    console.log('PASS invalid certificate fingerprint rejected');
+  }
+  if (direct) {
+    const hint = new URL(vc.invite).searchParams.get('lan');
+    const selected = await js(`window.vcAPI.trustEndpoint("https://203.0.113.7:28220", "${vc.pin}", "${hint}")`);
+    assert.ok(selected === 'https://' + hint + ':28220', 'Expected verified LAN route');
+    console.log('PASS Direct invite selects LAN without NAT reflection');
+  }
+  await fill('#vc-address', vc.invite);
+  await check(false);
+  if (process.env.VC_TEST_UDP) {
+    if (developer) {
+    assert.match(await js("document.querySelector('.join-feedback')?.textContent"), /UDP/);
+    } else await plain();
+    await js('window.testAllowedTcp = true');
+    console.log('UDP candidates', await js('window.testLogs.splice(0).join(",")'));
+  }
+  if (developer) {
+  try { await check(true); } finally {
+    if (process.env.VC_TEST_UDP) console.log('TCP candidates', await js('window.testLogs.splice(0).join(",")'));
+  }
+  await capture('02-probe');
+  await click('.segmented button:first-child');
+  } else await capture('02-probe');
+  await click('.connect-form button[type=submit]');
+  await until(title('.app-shell'), 'lobby');
+  await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'lobby WSS');
+  console.log('PASS login and lobby');
+  await capture('03-rooms');
+  const inVoice = "document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')";
+  await click('.room-item');
+  await until(inVoice, 'join voice', 30000);
+  if (developer) {
+  await until("document.querySelector('.connection-summary')?.textContent.match(/UDP|TCP/)", 'ICE stats');
+  } else {
+    await plain();
+    await click('.voice-actions button');
+    await until(title('.share-options'), 'screen share');
+    await plain();
+    await click('.modal-header button');
+  }
+  console.log('PASS voice', await js("document.querySelector('.connection-summary').textContent"));
+  const checkMediaRoute = async () => {
+    if (!direct || !process.env.VC_TEST_UDP || !developer) return;
+    const hint = new URL(vc.invite).searchParams.get('lan');
+    const peers = await js('window.mediaPeers.splice(0)');
+    assert.ok(await js('window.hasPublicRoute'), 'Missing public candidate');
+    assert.ok(peers.includes(hint), 'Expected a selected LAN media pair, samples: ' + peers.length +
+      ', loopback: ' + peers.some(p => p.startsWith('127.')));
+    console.log('PASS selected LAN media pair');
+  };
+  await checkMediaRoute();
+  await capture('04-voice');
+  await click('.voice-toggle');
+  await until(title('.voice-toggle.enabled'), 'voice only mode');
+  await delay(750);
+  await click('.connection-summary');
+  const tab = n => click('.settings-nav button:nth-child(' + n + ')');
+  const toggleDev = async () => { await tab(4); await click('#dev-mode'); };
+  if (!developer) {
+    await until(title('.connection-details'), 'basic network');
+    await plain();
+    await capture('08-simple');
+    await tab(1);
+    await plain();
+    await tab(2);
+    await plain();
+    await toggleDev();
+    await until("document.querySelector('#dev-mode')?.checked", 'dev enabled');
+    await capture('09-dev');
+    await tab(1);
+    await until(title('.dsp-badge'), 'dev audio');
+    await tab(3);
+  }
+  await until(title('.diag-grid'), 'network tab');
+  await capture('05-diagnostics');
+  await js("document.querySelector('.settings-stack .segmented button:last-child').click()");
+  await until("document.querySelector('.connection-summary')?.textContent.includes('TCP')", 'switch TCP', 27000);
+  await toggleDev();
+  await tab(3);
+  await plain();
+  await until(title('.network-settings .segmented button:last-child.active'), 'backup mode visible in simple UI');
+  await toggleDev();
+  await tab(3);
+  await until(title('.network-settings .segmented button:last-child.active'), 'preserved TCP');
+  console.log('PASS DEV Mode and retained settings');
+  await checkMediaRoute();
+  console.log('PASS change transport');
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await until("!document.querySelector('.modal-header')", 'Escape closes settings', 3000);
+  await click('.stage-header-left button');
+  await until("!document.querySelector('.sidebar') && document.querySelector('.call-dock .dock-btns')", 'controls visible');
+  await click('.stage-header-left button');
+  await vc.stop();
+  await until("document.querySelector('.server-sub')?.textContent.includes('Восстанавливаю')", 'server offline');
+  await delay(2000);
+  await vc.start();
+  await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'lobby reconnected', 26000);
+  await until(inVoice, 'voice reconnected', 75000);
+  await until("document.querySelector('.connection-summary')?.textContent.includes('TCP')", 'reconnected via TCP', 12000);
+  console.log('PASS return after restart');
+  if (spare) {
+    await vc.stop();
+    const switchedAt = Date.now();
+    await until("document.querySelector('.server-title strong')?.textContent === 'Резерв'", 'automatic host change', 90000);
+    await until(inVoice, 'join matching room on backup', 35000);
+    assert.equal(await js("document.querySelector('.dock-btns button')?.classList.contains('danger')"), true);
+    await capture('07-backup');
+    console.log('PASS opt-in backup with microphone muted after', Math.round((Date.now() - switchedAt) / 1000), 's');
+  }
+  await click('.voice-status-bar .icon-btn.danger');
+  await until("!document.querySelector('.voice-status-bar')", 'leave voice');
+  await delay(4400);
+  assert.equal(await js("!!document.querySelector('.voice-status-bar')"), false);
+  await click('.server-bar button[title="Выйти с сервера"]');
+  await until(title('.server-choice'), 'saved servers');
+  await until(title('.connect-form .segmented'), 'developer login');
+  if (direct) {
+    assert.ok((await js("document.querySelector('#vc-address').value")).includes('203.0.113.7'));
+    await click('.server-pick');
+    await click('.connect-form button[type=submit]');
+    await until(title('.app-shell'), 'saved Direct invite on LAN');
+    console.log('PASS saved Direct invite');
+  } else await capture('06-saved');
+  const raw = fs.readFileSync(path.join(profile, 'vc-settings.json'), 'utf8');
+  assert.equal(raw.includes(vc.config.password), false);
+  assert.ok(JSON.parse(raw).protectedSettings);
+  console.log('PASS leave stays left, logout and encrypted settings');
+}
+
+const timeout = setTimeout(() => { console.error('Client test timed out'); app.exit(1); }, 310000);
+run().then(() => finish(0), async error => {
+  console.error('FAIL', error.message.slice(0, 280));
+  const win = require('electron').BrowserWindow.getAllWindows()[0];
+  if (win) {
+    const image = await win.webContents.capturePage();
+    if (!image.isEmpty()) fs.writeFileSync(path.join(snapshots, 'failure.png'), image.toPNG());
+  }
+  await finish(1);
+});
+
+async function finish(code) {
+  clearTimeout(timeout);
+  await vc.dispose();
+  await spare?.dispose();
+  console.log('VC_PROFILE_TEMP=' + profile);
+  if (code === 0 && process.env.VC_TEST_QUIT) app.quit();
+  else app.exit(code);
+}

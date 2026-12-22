@@ -1,0 +1,91 @@
+// Local integration fixture. Never touches the portable server or its credentials.
+const { fork } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const https = require('node:https');
+const root = path.resolve(__dirname, '..');
+
+function fixture(port, overrides = {}, direct = false) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-integration-'));
+  const serverRoot = process.env.VC_TEST_SERVER || path.join(root, 'server');
+  const executable = path.join(serverRoot, 'bin', 'livekit-server.exe');
+  fs.copyFileSync(executable, path.join(temp, 'livekit-server.exe'));
+  const config = {
+    serverName: 'Команда', password: randomBytes(16).toString('hex'),
+    apiPort: port, livekitPort: port + 1, tcpPort: port + 2, udpPort: port + 3, ...overrides,
+  };
+  fs.writeFileSync(path.join(temp, 'server-config.json'), JSON.stringify(config));
+  let child;
+  let fingerprint;
+  let directInvite;
+  let ownerInvite, adminInvite;
+  const url = 'https://127.0.0.1:' + port;
+  return {
+    temp, config, url,
+    get pin() { return fingerprint; },
+    get invite() { return directInvite; },
+    get ownerInvite() { return ownerInvite; },
+    get adminInvite() { return adminInvite; },
+    get pid() { return child?.pid; },
+    get ca() { return JSON.parse(fs.readFileSync(path.join(temp, 'vc-tls/identity.private.json'), 'utf8')).cert; },
+    async start() {
+      const file = path.join(serverRoot, process.env.VC_TEST_SERVER ? 'server.cjs' : 'dist/server.cjs');
+      const bundledNode = path.join(root, '.tools/node/node.exe');
+      const nodeExe = fs.existsSync(bundledNode) ? bundledNode : (process.env.VC_NODE_EXE || 'node');
+      const mode = direct ? [...(process.env.VC_TEST_MULTI ? ['--auto'] : []), '--public', '--ip', '203.0.113.7'] : ['--ip', '127.0.0.1'];
+      child = fork(file, [...mode, '--no-upnp', '--offline', '--owner', '--admin'], {
+        cwd: temp, silent: true, windowsHide: true,
+        execPath: nodeExe, execArgv: [],
+        env: { ...process.env, VC_BASE_DIR: temp, NO_PROXY: 'localhost,127.0.0.1' },
+      });
+      let errors = '';
+      child.stderr.on('data', data => { errors += data.toString(); });
+      let output = '';
+      child.stdout.on('data', data => { output += data.toString(); });
+      const ready = await new Promise((resolve, reject) => {
+        const deadline = setTimeout(() => reject(new Error('Server did not start. ' + errors)), 18000);
+        child.once('message', msg => { clearTimeout(deadline); resolve(msg); });
+        child.once('exit', code => { clearTimeout(deadline); reject(new Error('Server exit ' + code + ': ' + errors)); });
+      });
+      if (ready.event !== 'ready') throw new Error('Invalid readiness response');
+      fingerprint = ready.fingerprint;
+      for (let i = 0; i < 50 && !output.includes('Для администратора:'); i++) await new Promise(r => setTimeout(r, 50));
+      const invites = output.match(/vcs:\/\/[^\s]+/g) || [];
+      [directInvite, ownerInvite, adminInvite] = invites;
+      if (!adminInvite || !new URL(directInvite).hash) throw new Error('Missing secure invitation');
+      if (direct && !new URL(directInvite).searchParams.get('lan')) throw new Error('Direct test needs a LAN adapter');
+      output = '';
+    },
+    request(pathname, body) {
+      return new Promise((resolve, reject) => {
+        const req = https.request(url + pathname, {
+          method: body ? 'POST' : 'GET', ca: this.ca, agent: false, timeout: 5000,
+          headers: { 'Content-Type': 'application/json' },
+        }, res => {
+          let data = '';
+          res.on('data', chunk => { data += chunk; });
+          res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(data) }));
+        });
+        req.on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('Request timed out')));
+        req.end(body ? JSON.stringify(body) : undefined);
+      });
+    },
+    async stop() {
+      if (!child || child.exitCode !== null || child.signalCode) return;
+      const done = once(child, 'exit');
+      child.send('shutdown');
+      await done;
+    },
+    async dispose() {
+      await this.stop();
+      if (path.dirname(temp) !== os.tmpdir() || !path.basename(temp).startsWith('vc-integration-')) throw new Error('Invalid temp root');
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    },
+  };
+}
+
+module.exports = { fixture, root };

@@ -1,0 +1,198 @@
+export type TransportMode = 'auto' | 'tcp';
+export type Route = TransportMode | 'relay';
+export interface ServerSession {
+  baseUrl: string;
+  serverName: string;
+  password: string;
+  fingerprint?: string;
+  lan?: string;
+  mediaKey?: string;
+  protocolVersion: number;
+  role?: "owner" | "admin" | "guest";
+  guestPassword?: string;
+  savedAddress: string;
+  inviteAddress: string;
+  turn: string | null;
+}
+export type InputMode = 'vad' | 'ptt';
+export type VideoCodecChoice = 'h264' | 'av1' | 'vp8' | 'vp9';
+export type ShareResolution = '720p' | '1080p' | '1440p' | 'native';
+export type ShareScenario = 'game' | 'cinema';
+export type DenoiserEngine = 'gtcrn' | 'rnnoise' | 'webrtc' | 'off';
+
+export interface UpdateManifest {
+  version: string;
+  buildId: string;
+  builtAt: string;
+  sha256: string;
+  sizeBytes: number;
+  notes?: string;
+  signature: string;
+}
+
+export interface ParticipantPresence {
+  identity: string;
+  name: string;
+  roomId: string | null;
+  muted: boolean;
+  deafened: boolean;
+  streaming: boolean;
+  streamTitle?: string | null;
+  avatarColor?: string | null;
+  speaking: boolean;
+}
+
+export interface RoomInfo {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  participants: ParticipantPresence[];
+}
+
+export interface SavedServer {
+  id: string;
+  label: string;
+  address: string;
+  password: string;
+  fingerprint?: string;
+  lan?: string;
+  mediaKey?: string;
+  fallback?: boolean;
+}
+
+export interface UserSettings {
+  identity: string;
+  displayName: string;
+  avatarColor: string;
+  serverAddress: string;
+  fingerprint?: string;
+  lan?: string;
+  mediaKey?: string;
+  password: string;
+  savedServers: SavedServer[];
+  autoConnect: boolean;
+  launchAtStartup: boolean;
+  minimizeToTray: boolean;
+  inputDeviceId: string;
+  outputDeviceId: string;
+  denoiser: DenoiserEngine;
+  inputGainPct: number; // 0..400
+  highPassEnabled: boolean;
+  compressorEnabled: boolean;
+  clarityEqEnabled: boolean;
+  echoCancellation: boolean;
+  autoGainControl: boolean;
+  inputMode: InputMode;
+  vadThreshold: number; // 0..100
+  muteHotkey: string;
+  deafenHotkey: string;
+  pttKey: string;
+  transportMode: TransportMode;
+  devMode: boolean;
+  preferredDenoiser?: Exclude<DenoiserEngine, 'off'>;
+  voiceOnly: boolean;
+  soundEffects: boolean;
+  userVolumes: Record<string, number>; // identity -> 0..200
+  streamVolumes: Record<string, number>; // identity -> 0..200
+  sharePreset: {
+    resolution: ShareResolution;
+    fps: 30 | 60;
+    bitrateMbps: 2 | 4 | 6 | 8 | 12 | 15;
+    codec: VideoCodecChoice;
+    scenario: ShareScenario;
+    withAudio: boolean;
+    isolateWindowAudio: boolean;
+  };
+}
+
+export interface DesktopSourceItem {
+  id: string;
+  name: string;
+  kind: 'screen' | 'window';
+  thumbnail: string;
+  appIcon: string | null;
+}
+
+export interface NetDiagnostics {
+  rttMs: number | null;
+  packetLossPct: number | null;
+  protocol: 'UDP' | 'TCP' | 'TURN/TLS' | '—';
+  audioLossPct?: number | null;
+  jitterMs?: number | null;
+  videoBitrateKbps: number | null;
+  connectionState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+}
+
+export interface TrayStatePayload {
+  inVoice: boolean;
+  roomName: string | null;
+  muted: boolean;
+  deafened: boolean;
+  minimizeToTray: boolean;
+}
+
+export interface HostOptions {
+  name: string;
+  password: string;
+  addresses?: string[];
+  internet: boolean;
+  upnp: boolean;
+  renew?: boolean;
+}
+
+export interface HostStatus {
+  phase: 'idle' | 'starting' | 'running' | 'stopping' | 'error';
+  name?: string;
+  invite?: string;
+  adminInvite?: string;
+  ownerInvite?: string;
+  expires?: number;
+  addresses?: string[];
+  warning?: string;
+  publicMode?: boolean;
+  message?: string;
+}
+
+export interface VcElectronAPI {
+  hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
+  hostStatus: () => Promise<HostStatus>;
+  startHost: (options: HostOptions) => Promise<void>;
+  stopHost: () => Promise<void>;
+  onHost: (cb: (status: HostStatus) => void) => () => void;
+  trustEndpoint: (base: string, fingerprint?: string, lan?: string) => Promise<string>;
+  loadSettings: () => Promise<Partial<UserSettings> | null>;
+  saveSettings: (data: UserSettings) => Promise<boolean>;
+  updateHotkeys: (cfg: {
+    mute: string;
+    deafen: string;
+    ptt: string;
+    inputMode: InputMode;
+  }) => Promise<{ ok: boolean; errors: string[] }>;
+  updateTrayState: (state: TrayStatePayload) => Promise<boolean>;
+  setAutostart: (enabled: boolean) => Promise<boolean>;
+  capturePttOnce: () => Promise<string | null>;
+  getLocalBuildInfo: () => Promise<{ version: string; buildId: string; isPackaged: boolean }>;
+  verifyUpdate: (manifest: UpdateManifest) => Promise<boolean>;
+  applyUpdate: (payload: {
+    packageUrl: string;
+    password: string;
+    manifest: UpdateManifest;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  startNativeLoopback: (options?: {
+    targetSourceId?: string;
+    isolateWindow?: boolean;
+  }) => Promise<{ ok: boolean; mode?: 'window-pid' | 'system-exclude'; pid?: number; error?: string }>;
+  stopNativeLoopback: () => Promise<boolean>;
+  onLoopbackPcm: (cb: (chunk: Uint8Array) => void) => () => void;
+  getDesktopSources: () => Promise<DesktopSourceItem[]>;
+  prepareScreenShare: (payload: { sourceId: string; withAudio: boolean }) => Promise<boolean>;
+  onToggleMute: (cb: () => void) => () => void;
+  onToggleDeafen: (cb: () => void) => () => void;
+  onPttState: (cb: (pressed: boolean) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    vcAPI?: VcElectronAPI;
+  }
+}

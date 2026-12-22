@@ -1,0 +1,826 @@
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  protocol,
+  session,
+  safeStorage,
+  Tray,
+} from 'electron';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { installHost } from './host';
+import { installServerTrust } from './trust';
+import { readPatch, signedUpdate } from './patchSecurity';
+import type { UpdateManifest } from '../src/types';
+import installerScript from './apply-update.ps1';
+
+// Register custom secure scheme so WASM (RNNoise), AudioWorklet, and WebRTC work identically in packaged builds
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'vcapp',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+interface PendingShare {
+  sourceId: string;
+  expires: number;
+}
+
+interface HotkeyConfig {
+  mute: string;
+  deafen: string;
+  ptt: string;
+  inputMode: 'vad' | 'ptt';
+}
+
+interface TrayState {
+  inVoice: boolean;
+  roomName: string | null;
+  muted: boolean;
+  deafened: boolean;
+  minimizeToTray: boolean;
+}
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let pendingShare: PendingShare | null = null;
+let trayState: TrayState = {
+  inVoice: false,
+  roomName: null,
+  muted: false,
+  deafened: false,
+  minimizeToTray: true,
+};
+let currentHotkeys: HotkeyConfig = {
+  mute: 'F7',
+  deafen: 'F8',
+  ptt: 'Mouse4',
+  inputMode: 'vad',
+};
+let pttPressed = false;
+let uiohookStarted = false;
+
+function buildAppIcon(rgb: [number, number, number]): Electron.NativeImage {
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = (size - 1) / 2;
+  const cy = (size - 1) / 2;
+  const [r, g, b] = rgb;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const idx = (y * size + x) * 4;
+      if (dist <= 14.2) {
+        // Inner white mic dot ring
+        const isRing = dist >= 5.2 && dist <= 7.8;
+        const isDot = dist <= 2.7;
+        if (isRing || isDot) {
+          // BGRA order on Windows
+          buf[idx] = 255;
+          buf[idx + 1] = 255;
+          buf[idx + 2] = 255;
+          buf[idx + 3] = 255;
+        } else {
+          buf[idx] = b;
+          buf[idx + 1] = g;
+          buf[idx + 2] = r;
+          buf[idx + 3] = 255;
+        }
+      } else if (dist <= 15.2) {
+        const alpha = Math.max(0, Math.min(255, Math.round((15.2 - dist) * 255)));
+        buf[idx] = b;
+        buf[idx + 1] = g;
+        buf[idx + 2] = r;
+        buf[idx + 3] = alpha;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function showMainWindow(): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function refreshTray(): void {
+  if (!tray) return;
+  const color: [number, number, number] = trayState.deafened || trayState.muted
+    ? [239, 68, 68]
+    : trayState.inVoice
+      ? [34, 197, 94]
+      : [88, 101, 242];
+  tray.setImage(buildAppIcon(color));
+
+  const statusLine = trayState.inVoice
+    ? `В комнате: ${trayState.roomName || 'Голос'}${trayState.deafened ? ' (звук выкл.)' : trayState.muted ? ' (микрофон выключен)' : ''}`
+    : 'Не в голосовой комнате';
+  tray.setToolTip(`Spoke - ${statusLine}`);
+
+  const menu = Menu.buildFromTemplate([
+    { label: 'Открыть Spoke', click: () => showMainWindow() },
+    { type: 'separator' },
+    {
+      label: 'Выключить микрофон (Mute)',
+      type: 'checkbox',
+      checked: trayState.muted,
+      click: () => mainWindow?.webContents.send('hotkey:toggle-mute'),
+    },
+    {
+      label: 'Выключить звук (Deafen)',
+      type: 'checkbox',
+      checked: trayState.deafened,
+      click: () => mainWindow?.webContents.send('hotkey:toggle-deafen'),
+    },
+    { type: 'separator' },
+    {
+      label: 'Выйти полностью',
+      click: () => {
+        isQuitting = true;
+        stopActiveLoopback();
+        globalShortcut.unregisterAll();
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function initTray(): void {
+  if (tray) return;
+  tray = new Tray(buildAppIcon([88, 101, 242]));
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  refreshTray();
+}
+
+// Lazy-loaded uiohook-napi so missing hook permissions never crash the app
+interface UiohookLike {
+  on: (event: string, listener: (e: { keycode?: number; button?: number }) => void) => void;
+  off?: (event: string, listener: (e: { keycode?: number; button?: number }) => void) => void;
+  removeListener?: (event: string, listener: (e: { keycode?: number; button?: number }) => void) => void;
+  start: () => void;
+  stop: () => void;
+}
+let uiohook: UiohookLike | null = null;
+let UiohookKeyMap: Record<string, number> = {};
+let UiohookReverseMap: Record<number, string> = {};
+let pttCaptureCallback: ((keyName: string | null) => void) | null = null;
+
+interface LoopbackCaptureInstance {
+  readonly lastError: string | null;
+  start: (processId: number, cb: (chunk: Buffer) => void) => void;
+  startSystemAudio: (cb: (chunk: Buffer) => void, excludeProcessId?: number) => void;
+  stop: () => void;
+}
+let activeLoopback: LoopbackCaptureInstance | null = null;
+
+function resolveWindowPidFromSourceId(sourceId?: string): Promise<number | null> {
+  if (!sourceId || !sourceId.startsWith('window:')) return Promise.resolve(null);
+  const parts = sourceId.split(':');
+  const hwndStr = parts[1];
+  if (!hwndStr || !/^\d+$/.test(hwndStr)) return Promise.resolve(null);
+
+  const psExe = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  const psCode = [
+    `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class VcWinPid { [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); }'`,
+    `$pidOut = [uint32]0`,
+    `[VcWinPid]::GetWindowThreadProcessId([IntPtr]::new([int64]${hwndStr}), [ref]$pidOut) | Out-Null`,
+    `Write-Output $pidOut`,
+  ].join('\n');
+  const encoded = Buffer.from(psCode, 'utf16le').toString('base64');
+
+  return new Promise((resolve) => {
+    execFile(
+      psExe,
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { windowsHide: true, timeout: 3000 },
+      (err, stdout) => {
+        if (err) {
+          resolve(null);
+          return;
+        }
+        const parsed = Number.parseInt(String(stdout || '').trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed !== process.pid) {
+          resolve(parsed);
+        } else {
+          resolve(null);
+        }
+      },
+    );
+  });
+}
+
+function stopActiveLoopback(): void {
+  if (!activeLoopback) return;
+  const inst = activeLoopback;
+  activeLoopback = null;
+  try {
+    inst.stop();
+  } catch (err) {
+    console.warn('[Loopback] stop error:', err);
+  }
+}
+
+function initUiohook(): void {
+  if (uiohookStarted) return;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('uiohook-napi') as { uIOhook: UiohookLike; UiohookKey: Record<string, number> };
+    uiohook = mod.uIOhook;
+    UiohookKeyMap = mod.UiohookKey || {};
+    UiohookReverseMap = {};
+    for (const [k, code] of Object.entries(UiohookKeyMap)) {
+      if (typeof code === 'number' && !UiohookReverseMap[code]) {
+        UiohookReverseMap[code] = k;
+      }
+    }
+
+    const matchPttKey = (keycode?: number): boolean => {
+      if (!keycode || currentHotkeys.inputMode !== 'ptt') return false;
+      const target = currentHotkeys.ptt;
+      if (!target || target.startsWith('Mouse')) return false;
+      const expected = resolveUiohookKeycode(target);
+      return expected !== null && keycode === expected;
+    };
+
+    const matchPttMouse = (button?: number): boolean => {
+      if (!button || currentHotkeys.inputMode !== 'ptt') return false;
+      if (currentHotkeys.ptt === 'Mouse4') return button === 4;
+      if (currentHotkeys.ptt === 'Mouse5') return button === 5;
+      if (currentHotkeys.ptt === 'MouseMiddle') return button === 3;
+      return false;
+    };
+
+    const setPtt = (active: boolean) => {
+      if (pttPressed === active) return;
+      pttPressed = active;
+      mainWindow?.webContents.send('hotkey:ptt-state', active);
+    };
+
+    uiohook.on('keydown', (e) => {
+      if (pttCaptureCallback && typeof e.keycode === 'number') {
+        const cb = pttCaptureCallback;
+        pttCaptureCallback = null;
+        const name = UiohookReverseMap[e.keycode] || null;
+        cb(name === 'Escape' ? null : name);
+        return;
+      }
+      if (matchPttKey(e.keycode)) setPtt(true);
+    });
+    uiohook.on('keyup', (e) => {
+      if (matchPttKey(e.keycode)) setPtt(false);
+    });
+    uiohook.on('mousedown', (e) => {
+      if (pttCaptureCallback && (e.button === 3 || e.button === 4 || e.button === 5)) {
+        const cb = pttCaptureCallback;
+        pttCaptureCallback = null;
+        const name = e.button === 3 ? 'MouseMiddle' : e.button === 4 ? 'Mouse4' : 'Mouse5';
+        cb(name);
+        return;
+      }
+      if (matchPttMouse(e.button)) setPtt(true);
+    });
+    uiohook.on('mouseup', (e) => {
+      if (matchPttMouse(e.button)) setPtt(false);
+    });
+
+    uiohook.start();
+    uiohookStarted = true;
+  } catch (err) {
+    console.warn('[VC] uiohook-napi unavailable, PTT global hold disabled:', err);
+  }
+}
+
+function resolveUiohookKeycode(name: string): number | null {
+  const aliases: Record<string, string> = {
+    Backquote: 'Backquote',
+    '`': 'Backquote',
+    CapsLock: 'CapsLock',
+    Tab: 'Tab',
+    Space: 'Space',
+    AltLeft: 'Alt',
+    AltRight: 'AltRight',
+    ControlLeft: 'Ctrl',
+    ControlRight: 'CtrlRight',
+    ShiftLeft: 'Shift',
+    ShiftRight: 'ShiftRight',
+    Insert: 'Insert',
+    Delete: 'Delete',
+    Home: 'Home',
+    End: 'End',
+    PageUp: 'PageUp',
+    PageDown: 'PageDown',
+    Backspace: 'Backspace',
+    ArrowUp: 'ArrowUp',
+    ArrowDown: 'ArrowDown',
+    ArrowLeft: 'ArrowLeft',
+    ArrowRight: 'ArrowRight',
+  };
+  const key = aliases[name] || name;
+  if (typeof UiohookKeyMap[key] === 'number') return UiohookKeyMap[key];
+  const upper = key.toUpperCase();
+  if (typeof UiohookKeyMap[upper] === 'number') return UiohookKeyMap[upper];
+  // Match case-insensitively across entire UiohookKey table (F1-F24, Numpad0-9, etc.)
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(UiohookKeyMap)) {
+    if (k.toLowerCase() === lower && typeof v === 'number') return v;
+  }
+  return null;
+}
+
+function registerToggleHotkeys(cfg: HotkeyConfig): { ok: boolean; errors: string[] } {
+  currentHotkeys = { ...cfg };
+  if (cfg.inputMode !== 'ptt' && pttPressed) {
+    pttPressed = false;
+    mainWindow?.webContents.send('hotkey:ptt-state', false);
+  }
+
+  globalShortcut.unregisterAll();
+  const errors: string[] = [];
+
+  if (cfg.mute && cfg.mute.trim()) {
+    try {
+      const ok = globalShortcut.register(cfg.mute.trim(), () => {
+        mainWindow?.webContents.send('hotkey:toggle-mute');
+      });
+      if (!ok) errors.push(`Не удалось назначить клавишу Mute (${cfg.mute})`);
+    } catch {
+      errors.push(`Некорректная клавиша Mute (${cfg.mute})`);
+    }
+  }
+
+  if (cfg.deafen && cfg.deafen.trim()) {
+    try {
+      const ok = globalShortcut.register(cfg.deafen.trim(), () => {
+        mainWindow?.webContents.send('hotkey:toggle-deafen');
+      });
+      if (!ok) errors.push(`Не удалось назначить клавишу Deafen (${cfg.deafen})`);
+    } catch {
+      errors.push(`Некорректная клавиша Deafen (${cfg.deafen})`);
+    }
+  }
+
+  if (cfg.inputMode === 'ptt') {
+    initUiohook();
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+function getSettingsPath(): string {
+  return path.join(app.getPath('userData'), 'vc-settings.json');
+}
+
+function loadSettingsFile(): Record<string, unknown> | null {
+  try {
+    const file = getSettingsPath();
+    if (!fs.existsSync(file)) return null;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (typeof saved.protectedSettings === 'string') {
+      return JSON.parse(safeStorage.decryptString(Buffer.from(saved.protectedSettings, 'base64')));
+    }
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function saveSettingsFile(data: Record<string, unknown>): void {
+  try {
+    const file = getSettingsPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows не может защитить настройки.');
+    const protectedSettings = safeStorage.encryptString(JSON.stringify(data)).toString('base64');
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ protectedSettings }), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+  } catch (err) {
+    console.error('[VC] Failed to save settings:', err);
+  }
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    show: !process.argv.includes('--start-hidden'),
+    width: 1200,
+    height: 760,
+    minWidth: 920,
+    minHeight: 600,
+    backgroundColor: '#0e1117',
+    autoHideMenuBar: true,
+    icon: buildAppIcon([88, 101, 242]),
+    title: 'Spoke - Голосовой чат',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false, sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  mainWindow.webContents.on('will-redirect', event => event.preventDefault());
+  mainWindow.webContents.on('did-create-window', win => {
+    win.webContents.on('will-navigate', event => event.preventDefault());
+    win.webContents.on('will-redirect', event => event.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  });
+
+  // Allow clean resizable Pop-out windows for streams on a second monitor
+  mainWindow.webContents.setWindowOpenHandler(({ frameName, url }) => {
+    if (url === 'about:blank' && /^vc-popout-\d+$/.test(frameName)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1120,
+          height: 650,
+          minWidth: 420,
+          minHeight: 260,
+          backgroundColor: '#07090d',
+          autoHideMenuBar: true,
+          icon: buildAppIcon([88, 101, 242]),
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false, sandbox: true,
+            backgroundThrottling: false,
+          },
+        },
+      };
+    }
+    return { action: 'deny' };
+  });
+
+  const devUrl = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadURL('vcapp://app/index.html');
+  }
+
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && trayState.minimizeToTray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// Allow autoplay audio, prevent background throttling, and enable GPU video encode for smooth 60fps screen share
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-features', 'MediaFoundationVideoEncodeAccelerator,PlatformHEVCEncoderSupport');
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+  });
+
+  app.whenReady().then(() => {
+    const dev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
+    const trusted = (url: string) => {
+      try {
+        const u = new URL(url);
+        return (u.protocol === 'vcapp:' && u.host === 'app' && u.pathname === '/index.html') ||
+          (!!dev && u.origin === new URL(dev).origin);
+      } catch { return false; }
+    };
+    const isMain = (wc: Electron.WebContents | null) =>
+      !!wc && wc === mainWindow?.webContents && trusted(wc.getURL());
+    const handle: typeof ipcMain.handle = (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
+      if (!isMain(event.sender) || event.senderFrame !== event.sender.mainFrame || !trusted(event.senderFrame.url))
+        throw new Error('Запрос разрешён только главному окну Spoke.');
+      return handler(event, ...args);
+    });
+    const hosting = installHost(() => mainWindow, handle);
+    const trustEndpoint = installServerTrust(session.defaultSession);
+    handle('server:trust', (event, base: string, fingerprint?: string, lan?: string) => {
+      if (event.sender !== mainWindow?.webContents) throw new Error('Недоступно в дочернем окне.');
+      return trustEndpoint.prepare(base, fingerprint, lan);
+    });
+    const distRoot = path.resolve(__dirname, '../dist');
+    protocol.handle('vcapp', (request) => {
+      const reqUrl = new URL(request.url);
+      let relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+      if (!relPath) relPath = 'index.html';
+      const target = path.resolve(distRoot, relPath);
+      if (reqUrl.hostname !== 'app' || !target.startsWith(distRoot + path.sep)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      return net.fetch(pathToFileURL(target).toString());
+    });
+
+    const allowed = new Set(['media', 'display-capture', 'audioCapture', 'speaker-selection']);
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      callback(isMain(wc) && details.isMainFrame && allowed.has(permission) &&
+        !(permission === 'media' && (!('mediaTypes' in details) || details.mediaTypes?.includes('video'))));
+    });
+    session.defaultSession.setPermissionCheckHandler((wc, permission, origin, details) => {
+      if (isMain(wc) && allowed.has(permission) && details.mediaType !== 'video') {
+        return origin === 'vcapp://app' || origin === 'vcapp://app/' || trusted(origin) ||
+          (!!dev && origin === new URL(dev).origin);
+      }
+      return false;
+    });
+
+    // Custom display media handler for Windows screen/window capture + loopback system audio
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      const prepared = pendingShare;
+      pendingShare = null;
+      if (!prepared || prepared.expires < Date.now() || !request.frame ||
+          request.frame !== mainWindow?.webContents.mainFrame || !trusted(request.frame.url)) return callback({});
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 1, height: 1 },
+        });
+        const chosen = sources.find(s => s.id === prepared.sourceId);
+        callback(chosen ? { video: chosen } : {});
+      } catch (err) {
+        console.error('[VC] setDisplayMediaRequestHandler error:', err);
+        callback({});
+      }
+    });
+
+    handle('settings:load', () => loadSettingsFile());
+    handle('settings:save', (_e, data: Record<string, unknown>) => {
+      saveSettingsFile(data);
+      return true;
+    });
+
+    handle('hotkeys:update', (_e, cfg: HotkeyConfig) => registerToggleHotkeys(cfg));
+    handle('tray:update-state', (_e, nextState: TrayState) => {
+      trayState = { ...trayState, ...nextState };
+      refreshTray();
+      return true;
+    });
+    handle('app:set-autostart', (_e, enabled: boolean) => {
+      try {
+        if (app.isPackaged) {
+          app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    handle('hotkeys:capture-ptt-once', () => {
+      initUiohook();
+      if (!uiohookStarted) return Promise.resolve(null);
+      return new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => {
+          pttCaptureCallback = null;
+          resolve(null);
+        }, 8000);
+        pttCaptureCallback = (keyName) => {
+          clearTimeout(timer);
+          resolve(keyName);
+        };
+      });
+    });
+
+    const buildInfo = () => {
+      try {
+        const infoPath = path.resolve(__dirname, '../dist/build-info.json');
+        if (fs.existsSync(infoPath)) {
+          const parsed = JSON.parse(fs.readFileSync(infoPath, 'utf8').replace(/^\uFEFF/, '')) as {
+            version?: string;
+            buildId?: string;
+          };
+          return {
+            version: parsed.version || app.getVersion(),
+            buildId: parsed.buildId || 'dev',
+            isPackaged: app.isPackaged,
+          };
+        }
+      } catch {
+        // ignore
+      }
+      return { version: app.getVersion(), buildId: 'dev', isPackaged: app.isPackaged };
+    };
+    handle('update:get-build-info', buildInfo);
+    handle('update:verify', (_, manifest: UpdateManifest) => signedUpdate(manifest, buildInfo()));
+    let applying = false;
+
+    handle(
+      'update:apply',
+      async (
+        _e,
+        payload: { packageUrl: string; password: string; manifest: UpdateManifest },
+      ): Promise<{ ok: boolean; error?: string }> => {
+        if (!app.isPackaged) {
+          return { ok: false, error: 'Автообновление работает только в собранном Spoke.exe' };
+        }
+        if (hosting.active()) return { ok: false, error: 'Перед обновлением остановите свой сервер.' };
+        if (applying || _e.sender !== mainWindow?.webContents || !signedUpdate(payload.manifest, buildInfo())) {
+          return { ok: false, error: 'Обновление не подписано, устарело или уже устанавливается.' };
+        }
+        applying = true;
+        try {
+          const endpoint = new URL(payload.packageUrl);
+          if (endpoint.protocol !== 'https:' || !trustEndpoint.trusted(endpoint.hostname) ||
+              endpoint.pathname !== '/api/update/package' || endpoint.search || endpoint.username || endpoint.password) {
+            throw new Error('Неверный адрес обновления.');
+          }
+          const res = await net.fetch(endpoint.href, {
+            headers: { 'X-VC-Password': payload.password },
+            redirect: 'error',
+            signal: AbortSignal.timeout(60000),
+          });
+          const buf = await readPatch(res, payload.manifest);
+          if (hosting.active()) throw new Error('Перед обновлением остановите свой сервер.');
+          const stamp = crypto.randomUUID();
+          const zipPath = path.join(os.tmpdir(), `vc-patch-${stamp}.zip`);
+          const psPath = path.join(os.tmpdir(), `vc-apply-${stamp}.ps1`);
+          fs.writeFileSync(zipPath, buf, { flag: 'wx' });
+
+          const appDir = path.resolve(__dirname, '..');
+          const exePath = app.getPath('exe');
+          fs.writeFileSync(psPath, installerScript, { encoding: 'utf8', flag: 'wx' });
+
+          const psExe = path.join(
+            process.env.SystemRoot || 'C:\\Windows',
+            'System32',
+            'WindowsPowerShell',
+            'v1.0',
+            'powershell.exe',
+          );
+
+          const helper = spawn(
+            psExe,
+            [
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-WindowStyle',
+              'Hidden',
+              '-File',
+              psPath,
+              '-ParentPid',
+              String(process.pid),
+              '-ZipPath',
+              zipPath,
+              '-AppDir',
+              appDir,
+              '-ExePath',
+              exePath,
+              '-ExpectedSha',
+              payload.manifest.sha256,
+            ],
+            {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+            },
+          );
+          await new Promise<void>((resolve, reject) => {
+            helper.once('spawn', resolve);
+            helper.once('error', reject);
+          });
+          helper.unref();
+
+          isQuitting = true;
+          stopActiveLoopback();
+          globalShortcut.unregisterAll();
+          tray?.destroy();
+          tray = null;
+          setTimeout(() => app.exit(0), 150);
+          return { ok: true };
+        } catch (err) {
+          applying = false;
+          return { ok: false, error: err instanceof Error ? err.message : 'Ошибка загрузки обновления' };
+        }
+      },
+    );
+
+    handle('desktop:get-sources', async () => {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: true,
+      });
+      return sources
+        .filter((s) => s.name && s.name.trim().length > 0)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          kind: s.id.startsWith('screen:') ? 'screen' : 'window',
+          thumbnail: s.thumbnail.toDataURL(),
+          appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
+        }));
+    });
+
+    handle('desktop:prepare-share', (_e, payload: PendingShare) => {
+      pendingShare = { sourceId: payload.sourceId, expires: Date.now() + 10000 };
+      return true;
+    });
+
+    handle(
+      'loopback:start',
+      async (
+        _e,
+        options?: { targetSourceId?: string; isolateWindow?: boolean },
+      ): Promise<{ ok: boolean; mode?: 'window-pid' | 'system-exclude'; pid?: number; error?: string }> => {
+        stopActiveLoopback();
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const mod = require('loopback-capture') as {
+            LoopbackCapture: new () => LoopbackCaptureInstance;
+          };
+          const capture = new mod.LoopbackCapture();
+          const onChunk = (chunk: Buffer) => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('loopback:pcm', chunk);
+            }
+          };
+
+          const source = options?.targetSourceId;
+          if (!source || !/^(window|screen):/.test(source)) throw new Error('Выберите источник звука.');
+          if (source.startsWith('window:') && options?.isolateWindow !== false) {
+            const targetPid = await resolveWindowPidFromSourceId(source);
+            if (!targetPid) throw new Error('Окно больше недоступно.');
+            capture.start(targetPid, onChunk);
+            activeLoopback = capture;
+            return { ok: true, mode: 'window-pid', pid: targetPid };
+          }
+          // Only an explicit system capture may listen to the entire computer.
+          capture.startSystemAudio(onChunk, process.pid);
+          activeLoopback = capture;
+          return { ok: true, mode: 'system-exclude' };
+        } catch (err) {
+          stopActiveLoopback();
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    );
+
+    handle('loopback:stop', () => {
+      stopActiveLoopback();
+      return true;
+    });
+
+    initTray();
+    createWindow();
+  });
+
+  app.on('will-quit', () => {
+    stopActiveLoopback();
+    globalShortcut.unregisterAll();
+    tray?.destroy();
+    tray = null;
+    if (uiohookStarted && uiohook) {
+      try {
+        uiohook.stop();
+      } catch {
+        // ignore
+      }
+      uiohookStarted = false;
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+}

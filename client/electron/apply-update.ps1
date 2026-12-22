@@ -1,0 +1,115 @@
+param(
+  [int]$ParentPid, [string]$ZipPath, [string]$AppDir, [string]$ExePath, [string]$ExpectedSha
+)
+$ErrorActionPreference = 'Stop'
+$exeFull = [IO.Path]::GetFullPath($ExePath)
+$exeName = [IO.Path]::GetFileName($exeFull)
+$root = [IO.Path]::GetFullPath((Split-Path -Parent $exeFull))
+$resources = [IO.Path]::Combine($root, 'resources')
+$operation = [guid]::NewGuid().ToString('N')
+$next = Join-Path $resources "vc-next-$operation"
+$previous = Join-Path $resources "vc-previous-$operation"
+$log = Join-Path $env:TEMP 'vc-update.log'
+
+function Write-VCUpdateLog([string]$Message) {
+  Add-Content -LiteralPath $log -Value ("{0:u} {1}" -f (Get-Date), $Message) -ErrorAction SilentlyContinue
+}
+
+function Get-RunningClientPids([string]$TargetExe, [string]$ProcName) {
+  $pids = @()
+  try {
+    $escaped = $ProcName.Replace("'", "''")
+    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name='$escaped'" -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+      if ($p.ExecutablePath) {
+        try {
+          if ([IO.Path]::GetFullPath($p.ExecutablePath) -ieq $TargetExe) {
+            $pids += [int]$p.ProcessId
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return $pids
+}
+
+function Stop-RemainingClientProcesses([string]$TargetExe, [string]$ProcName) {
+  for ($i = 0; $i -lt 5; $i++) {
+    $alive = Get-RunningClientPids $TargetExe $ProcName
+    if ($alive.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 400
+  }
+  $alive = Get-RunningClientPids $TargetExe $ProcName
+  foreach ($procId in $alive) {
+    Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+  }
+  for ($i = 0; $i -lt 8; $i++) {
+    $still = Get-RunningClientPids $TargetExe $ProcName
+    if ($still.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 400
+  }
+  $left = Get-RunningClientPids $TargetExe $ProcName
+  if ($left.Count -gt 0) { throw "VC processes still running: $($left -join ', ')" }
+}
+
+function Move-DirectoryWithRetry([string]$Source, [string]$Dest) {
+  for ($attempt = 1; $attempt -le 8; $attempt++) {
+    try {
+      [IO.Directory]::Move($Source, $Dest)
+      return
+    } catch {
+      if ($attempt -eq 8) { throw }
+      Start-Sleep -Milliseconds 400
+    }
+  }
+}
+
+function Remove-OldUpdateDirs([string]$ResourcesDir, [string]$KeepPrevious) {
+  Get-ChildItem -LiteralPath $ResourcesDir -Directory -ErrorAction SilentlyContinue |
+    Where-Object {
+      ($_.Name -like 'vc-previous-*' -and $_.FullName -ine $KeepPrevious) -or
+      ($_.Name -like 'vc-next-*')
+    } |
+    ForEach-Object {
+      Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ([IO.Path]::GetFullPath($AppDir) -ne [IO.Path]::Combine($resources, 'app')) { throw 'Unexpected app path' }
+$oldMoved = $false
+$installed = $false
+try {
+  Wait-Process -Id $ParentPid -Timeout 15 -ErrorAction SilentlyContinue
+  if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
+    Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
+    Wait-Process -Id $ParentPid -Timeout 5 -ErrorAction SilentlyContinue
+  }
+  Stop-RemainingClientProcesses $exeFull $exeName
+  if ((Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash -ne $ExpectedSha) { throw 'Invalid patch hash' }
+  New-Item -ItemType Directory -Path $next | Out-Null
+  Copy-Item -LiteralPath (Join-Path $AppDir 'node_modules') -Destination $next -Recurse
+  Expand-Archive -LiteralPath $ZipPath -DestinationPath $next -Force
+  foreach ($relative in 'dist\index.html','dist\build-info.json','dist-electron\main.cjs','dist-electron\preload.cjs','package.json') {
+    if (!(Test-Path -LiteralPath (Join-Path $next $relative) -PathType Leaf)) { throw "Missing $relative" }
+  }
+  Move-DirectoryWithRetry $AppDir $previous
+  $oldMoved = $true
+  Move-DirectoryWithRetry $next $AppDir
+  $installed = $true
+  Remove-OldUpdateDirs $resources $previous
+  Write-VCUpdateLog "Installed. Previous files kept in $previous"
+} catch {
+  Write-VCUpdateLog ('Update failed. ' + $_.Exception.Message)
+  if ($oldMoved -and !$installed -and !(Test-Path -LiteralPath $AppDir) -and (Test-Path -LiteralPath $previous)) {
+    Move-DirectoryWithRetry $previous $AppDir
+  }
+  if (!$installed -and (Test-Path -LiteralPath $next)) {
+    Remove-Item -LiteralPath $next -Recurse -Force -ErrorAction SilentlyContinue
+  }
+} finally {
+  if ((Test-Path -LiteralPath $AppDir) -and !(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath $exeFull -WorkingDirectory $root
+  }
+  Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+}
