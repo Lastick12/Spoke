@@ -99,7 +99,7 @@ export function HostPanel({ onUse, onStop, disabled }: Props) {
               <p className="help-text">Одно приглашение для всех сетей. Оно содержит пароль, отправляйте его только друзьям.</p>
               <div className="host-actions">
                 <button className="btn-ghost host-copy" onClick={async () => {
-                  try { await navigator.clipboard.writeText(state.invite!); setCopied(true); }
+                  try { await api.copyInvite(state.invite!); setCopied(true); }
                   catch { setError('Не удалось скопировать приглашение.'); }
                 }}>{copied ? <Check size={16}/> : <Copy size={16}/>}{copied ? 'Скопировано' : 'Скопировать приглашение'}</button>
                 {onUse && <button className="btn-primary host-join" onClick={() => { close(); onUse(state.ownerInvite || state.invite!); }}>Подключиться</button>}
@@ -109,7 +109,7 @@ export function HostPanel({ onUse, onStop, disabled }: Props) {
                 <p className="help-text">Администратор сможет создавать и удалять комнаты. Передавайте эту ссылку только доверенному человеку.</p>
                 <button className="btn-ghost" onClick={async event => {
                   const button = event.currentTarget;
-                  try { await navigator.clipboard.writeText(state.adminInvite!); button.textContent = 'Скопировано'; }
+                  try { await api.copyInvite(state.adminInvite!); button.textContent = 'Скопировано'; }
                   catch { setError('Не удалось скопировать приглашение.'); }
                 }}>Скопировать приглашение администратора</button>
               </details>}

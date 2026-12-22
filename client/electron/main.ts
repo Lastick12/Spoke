@@ -1,3 +1,4 @@
+import { clipboard } from 'electron';
 import {
   app,
   BrowserWindow,
@@ -584,6 +585,12 @@ if (!gotLock) {
       }
     });
 
+    handle('invite:copy', (_event, value: unknown) => {
+      if (typeof value !== 'string' || value.length > 16384 || !/^vcs:\/\/[^\s\x00-\x1f]+$/i.test(value)) {
+        throw new Error('Некорректное приглашение');
+      }
+      clipboard.writeText(value);
+    });
     handle('settings:load', () => loadSettingsFile());
     handle('settings:save', (_e, data: Record<string, unknown>) => {
       saveSettingsFile(data);

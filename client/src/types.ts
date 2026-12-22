@@ -155,6 +155,7 @@ export interface HostStatus {
 
 export interface VcElectronAPI {
   hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
+  copyInvite: (value: string) => Promise<void>;
   hostStatus: () => Promise<HostStatus>;
   startHost: (options: HostOptions) => Promise<void>;
   stopHost: () => Promise<void>;

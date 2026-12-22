@@ -1516,10 +1516,10 @@ export const App: React.FC = () => {
     const invite = buildInviteString(session.inviteAddress, session.guestPassword || session.password,
       session.inviteAddress === session.baseUrl || /^https:\/\/[0-9.]+(:\d+)?$/.test(session.inviteAddress)
         ? session.fingerprint : undefined, session.lan, session.mediaKey);
-    void navigator.clipboard.writeText(invite).then(() => {
+    void (window.vcAPI ? window.vcAPI.copyInvite(invite) : navigator.clipboard.writeText(invite)).then(() => {
       setInviteCopied(true);
       setTimeout(() => setInviteCopied(false), 1800);
-    });
+    }).catch(() => setVoiceError('Не удалось скопировать приглашение.'));
   }, [session]);
 
   const currentRoom = useMemo(() => rooms.find((r) => r.id === activeRoomId) || null, [rooms, activeRoomId]);

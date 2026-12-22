@@ -18,6 +18,7 @@ export interface DesktopSourceDTO {
 import type { HostOptions, HostStatus } from '../src/types';
 const api = {
   hostNetworks: () => ipcRenderer.invoke('host:networks'),
+  copyInvite: (value: string) => ipcRenderer.invoke('invite:copy', value),
   hostStatus: () => ipcRenderer.invoke('host:status'),
   startHost: (options: HostOptions) => ipcRenderer.invoke('host:start', options),
   stopHost: () => ipcRenderer.invoke('host:stop'),

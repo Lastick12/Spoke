@@ -159,7 +159,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3,
     encryptedMedia: true,
-    version: '1.5.0',
+    version: '1.5.1',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -753,7 +753,7 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.5.0 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.5.1 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
   console.log(`  Вход до:                ${new Date(config.expires).toLocaleString('ru-RU')}`);
