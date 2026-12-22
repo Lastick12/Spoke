@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import {Roles,RoomAccess} from './Roles';
 import type {Badge} from '../types';
-import { X, Trash2 } from 'lucide-react';
+import {
+  Ban, ClipboardList, Link, Mic, MicOff, MonitorOff, MonitorUp, PhoneOff,
+  Settings, Shield, Trash2, UserMinus, UserRoundCheck, Users, Volume2, X,
+} from 'lucide-react';
 import { Dialog } from './Dialog';
 import { post, ServerError } from '../network/endpoints';
 import { AssetImage } from './Avatar';
@@ -10,6 +13,7 @@ import type { ParticipantPresence, ServerSession, RoomInfo } from '../types';
 import './management.css';
 
 const tabs = ['Общие', 'Комнаты', 'Приглашения', 'Участники', 'Журнал','Роли','Блокировки'];
+const tabIcons = [Settings, Volume2, Link, Users, ClipboardList, Shield, Ban];
 const roles = { owner: 'Владелец', admin: 'Администратор', guest: 'Гость' };
 type Person = Pick<ParticipantPresence,'identity'|'name'|'role'|'rank'|'mic'|'screen'> & { banned?: boolean; blockIp?: boolean };
 type Snapshot = {
@@ -22,12 +26,16 @@ export const canModerate = (session:ServerSession,p:Person,rank=999)=>session.se
 export function Actions({ person: p, run,can }: {can:(k:string)=>boolean; person: Person; run: (cmd: Command) => void }) {
   const identity = p.identity;
   return <div className="mod-actions">
-    {p.banned ? can('ban')&&<button onClick={() => run({ action: 'unban', identity })}>Разбанить</button> : <>
-      {can('mic')&&<button onClick={() => run({ action: 'mic', identity, enabled: !p.mic })}>{p.mic ? 'Разрешить микрофон' : 'Запретить микрофон'}</button>}
-      {can('screen')&&<button onClick={() => run({ action: 'screen', identity, enabled: !p.screen })}>{p.screen ? 'Разрешить показ' : 'Запретить показ'}</button>}
-      {can('kick')&&<button onClick={() => run({ action: 'kick', identity })}>Исключить</button>}
-      {can('disconnect')&&<button onClick={()=>run({action:'disconnect',identity})}>Отключить от голоса</button>}
-      {can('ban')&&<button className="mod-danger" onClick={() => run({ action: 'ban', identity })}>Заблокировать…</button>}
+    {p.banned ? can('ban')&&<button onClick={() => run({ action: 'unban', identity })}><UserRoundCheck size={16}/>Разбанить</button> : <>
+      {can('mic')&&<button onClick={() => run({ action: 'mic', identity, enabled: !p.mic })}>
+        {p.mic ? <Mic size={16}/> : <MicOff size={16}/>}{p.mic ? 'Разрешить микрофон' : 'Запретить микрофон'}
+      </button>}
+      {can('screen')&&<button onClick={() => run({ action: 'screen', identity, enabled: !p.screen })}>
+        {p.screen ? <MonitorUp size={16}/> : <MonitorOff size={16}/>}{p.screen ? 'Разрешить показ' : 'Запретить показ'}
+      </button>}
+      {can('kick')&&<button onClick={() => run({ action: 'kick', identity })}><UserMinus size={16}/>Исключить</button>}
+      {can('disconnect')&&<button onClick={()=>run({action:'disconnect',identity})}><PhoneOff size={16}/>Отключить от голоса</button>}
+      {can('ban')&&<button className="mod-danger" onClick={() => run({ action: 'ban', identity })}><Ban size={16}/>Заблокировать…</button>}
     </>}
   </div>;
 }
@@ -103,12 +111,17 @@ export function Management({ session, rooms, identity, serverName, serverIcon, o
   for (const p of info?.restrictions || []) people.set(p.identity, { ...people.get(p.identity), ...p });
   return <Dialog onClose={() => { if (!busy) onClose(); }}>
     <div className="modal manage" onClick={e => e.stopPropagation()}>
-      <header className="modal-header"><h2 id="dialog-title">Управление сервером</h2>
+      <header className="modal-header"><h2 id="dialog-title">Управление сервером{!confirm && <> <span className="nav-crumb">/</span> {tabs[tab]}</>}</h2>
         <button className="icon-btn" disabled={busy} onClick={onClose} aria-label="Закрыть"><X size={18}/></button>
       </header>
-      <div className="modal-body">
-        {!confirm && <nav className="manage-tabs">{tabs.map((t,i) => (i===3||can(['server','rooms','invites','','journal','roles','ban'][i]))&&<button key={t} disabled={busy}
-          aria-pressed={i === tab} onClick={() => { select(i); setError(''); }}>{t}</button>)}</nav>}
+      <div className={confirm ? 'manage-confirm' : 'settings-layout'}>
+        {!confirm && <nav className="manage-tabs settings-nav">{tabs.map((t,i) => {
+          if (i !== 3 && !can(['server','rooms','invites','','journal','roles','ban'][i])) return null;
+          const Icon = tabIcons[i];
+          return <button key={t} disabled={busy} aria-pressed={i === tab} className={i === tab ? 'active' : ''}
+            onClick={() => { select(i); setError(''); }}><Icon size={16}/>{t}</button>;
+        })}</nav>}
+        <div className="modal-body" key={tab}>
         {error && <div role="alert" className="error-box">{error}</div>}
         {confirm ? <>
           <h3>{confirm.title}?</h3><p>{confirm.text}</p>
@@ -146,7 +159,9 @@ export function Management({ session, rooms, identity, serverName, serverIcon, o
           {tab === 4 && (info.history.length ? info.history.map((h,i) => <section key={i}>
             <strong>{h.action}</strong> · {h.target}<p>{new Date(h.time).toLocaleString('ru-RU')} · {roles[h.actor]}</p>
           </section>) : <p>Пока нет действий.</p>)}
+          {tab === 6 && ![...people.values()].some(p => p.banned || p.mic || p.screen) && <p>Сейчас нет ограничений и блокировок.</p>}
         </>}
+        </div>
       </div>
     </div>
   </Dialog>;

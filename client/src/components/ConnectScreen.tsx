@@ -1,8 +1,9 @@
 import { version } from '../../package.json';
 import { HostPanel } from './HostPanel';
+import { SignalScene } from './SignalScene';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, AlertCircle, Check, ClipboardPaste, Headphones, Loader2, LockKeyhole,
-  Plus, Radio, Server, Star, Trash2, X } from 'lucide-react';
+  Plus, Radio, Star, Trash2, X } from 'lucide-react';
 import { normalizeServerUrl, parseInviteString } from '../settings';
 import { checkVoice } from '../network/checkVoice';
 import { describeConnectionError, fallbackServers, login, ServerError, type Access, type Login } from '../network/endpoints';
@@ -148,12 +149,13 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
           </div>
           <div className="library-list">
             {!savedServers.length && <div className="library-empty">
-              <Server size={23} /><strong>Список пока пуст</strong>
-              <p>После первого входа сервер появится здесь.</p>
+              <SignalScene/>
+              <p>Здесь появятся серверы, к которым вы подключитесь.</p>
             </div>}
             {savedServers.map(s => (
               <div key={s.id} className={`server-choice ${current?.id === s.id ? 'chosen' : ''}`}>
                 <button className="server-pick" type="button" onClick={() => select(s)} title={s.address}>
+                  <span className="saved-server-icon" aria-hidden="true">{s.label.slice(0, 2).toUpperCase()}</span>
                   <strong>{s.label}</strong><small>{s.address.replace(/^https?:\/\//, '')}</small>
                 </button>
                 {s.address.startsWith('https://') && (
@@ -172,7 +174,7 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
             ))}
           </div>
           <div className="library-note"><Star size={15} />
-            <p>Звезда отмечает резерв. При обрыве Spoke подключится к нему с выключенным микрофоном.</p>
+            <p>Отметьте резервный сервер звёздочкой. При обрыве связи Spoke перейдёт на него с выключенным микрофоном.</p>
           </div>
         </aside>
         <section className="join-content">
@@ -184,7 +186,7 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
           </div>
           <form className="connect-form" onSubmit={e => { e.preventDefault(); void run('connect'); }}>
             <label className="field">
-              <span>Имя в чате</span>
+              <span>Отображаемое имя</span>
               <input type="text" value={displayName} disabled={!!busy} maxLength={32} placeholder="Как вас будут видеть друзья"
                 autoFocus onChange={e => setDisplayName(e.target.value)} />
             </label>

@@ -413,7 +413,7 @@ async function main(): Promise<void> {
     const fail = (error: string, status = 400) => sendJson(res, status, { ok: false, error });
     if(!caller||!actor){recordAuthFailure(ip);return fail('Войдите на сервер.',403);}
     const access=policy(caller.state.identity,actor);
-    const needed:Record<string,string>={category:'rooms',rename:'server',serverIcon:'server',badge:'roles',assign:'roles',dropBadge:'roles',sortBadge:'roles',room:'rooms',create:'rooms',delete:'rooms',access:'rooms',sort:'rooms',days:'invites',rotate:'invites',unban:'ban'};
+    const needed:Record<string,string>={category:'rooms',sortCategory:'rooms',rename:'server',serverIcon:'server',badge:'roles',assign:'roles',dropBadge:'roles',sortBadge:'roles',room:'rooms',create:'rooms',delete:'rooms',access:'rooms',sort:'rooms',days:'invites',rotate:'invites',unban:'ban'};
     if(b.action!=='list'&&!access.can(needed[b.action]||b.action))return fail('Недостаточно прав.',403);
     const snapshot = () => sendJson(res, 200, { ok: true, days: config.days, expires: config.expires,
       history: access.can('journal')?config.history:[], people:people(caller),
@@ -466,6 +466,20 @@ async function main(): Promise<void> {
         room.category=name||undefined;
         config.categories=[...new Set(config.rooms.map(r=>r.category).filter((v):v is string=>!!v))];
         log(actor,'Категория комнаты',room.name+' · '+(name||'Без категории'));
+      }else if(b.action==='sortCategory'){
+        const fromCat=typeof b.category==='string'?b.category.trim():'';
+        const beforeCat=typeof b.before==='string'?b.before.trim():'';
+        if(!fromCat||fromCat===beforeCat)return fail('Проверьте категорию.');
+        const order=[...new Set(config.rooms.map(r=>r.category||''))];
+        const fromIdx=order.indexOf(fromCat);
+        const toIdx=order.indexOf(beforeCat);
+        if(fromIdx<0||toIdx<0)return fail('Категория не найдена.');
+        order.splice(fromIdx,1);
+        const insertAt=order.indexOf(beforeCat);
+        order.splice(insertAt,0,fromCat);
+        config.rooms=order.flatMap(cat=>config.rooms.filter(r=>(r.category||'')===cat));
+        config.categories=order.filter(Boolean);
+        log(actor,'Порядок категорий',fromCat);
       }else if (['badge','assign','dropBadge','sortBadge'].includes(b.action)) {
         const pos=config.badges.findIndex(r=>r.id===b.badge);
         const item=config.badges[pos];

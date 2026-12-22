@@ -46,19 +46,23 @@ export const ScreenShareModal: React.FC<ScreenShareModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [localPreset, setLocalPreset] = useState<UserSettings['sharePreset']>({ ...preset });
 
+  const changeTab = (next: 'window' | 'screen') => {
+    if (next === tab) return;
+    setSelectedId('');
+    setTab(next);
+  };
+
   const loadSources = async () => {
     setLoading(true);
+    setSelectedId('');
     try {
       if (window.vcAPI) {
         const list = await window.vcAPI.getDesktopSources();
         setSources(list);
         const firstWin = list.find((s) => s.kind === 'window');
         const firstScr = list.find((s) => s.kind === 'screen');
-        const fallback = firstWin || firstScr || list[0];
         if (!firstWin && firstScr) setTab('screen');
-        if (fallback) {
-          setSelectedId((prev) => (list.some((s) => s.id === prev) ? prev : fallback.id));
-        }
+        if (!firstScr && firstWin) setTab('window');
       }
     } finally {
       setLoading(false);
@@ -70,8 +74,8 @@ export const ScreenShareModal: React.FC<ScreenShareModalProps> = ({
   }, []);
 
   const filtered = sources.filter((s) => s.kind === tab);
-  const selectedSource = sources.find((s) => s.id === selectedId) || null;
-  const isWindowSelected = selectedSource?.kind === 'window';
+  const selectedSource = loading ? undefined : filtered.find((s) => s.id === selectedId);
+  const isWindowSelected = tab === 'window';
 
   const applyScenario = (scenario: ShareScenario) => {
     setLocalPreset((p) => ({
@@ -94,19 +98,19 @@ export const ScreenShareModal: React.FC<ScreenShareModalProps> = ({
         <div className="modal-body">
           <div className="share-tabs-row">
             <div className="segmented">
-              <button type="button" className={tab === 'window' ? 'active' : ''} onClick={() => setTab('window')}>
+              <button type="button" className={tab === 'window' ? 'active' : ''} onClick={() => changeTab('window')}>
                 <AppWindow size={15} /> Окна игр и программ ({sources.filter((s) => s.kind === 'window').length})
               </button>
-              <button type="button" className={tab === 'screen' ? 'active' : ''} onClick={() => setTab('screen')}>
+              <button type="button" className={tab === 'screen' ? 'active' : ''} onClick={() => changeTab('screen')}>
                 <Monitor size={15} /> Экраны ({sources.filter((s) => s.kind === 'screen').length})
               </button>
             </div>
-            <button type="button" className="btn-ghost" onClick={loadSources}>
+            <button type="button" className="btn-ghost" disabled={loading} onClick={loadSources}>
               <RefreshCw size={14} /> Обновить
             </button>
           </div>
 
-          <div className="sources-grid">
+          <div key={tab} className="sources-grid">
             {loading && <div className="empty-hint">Загрузка списка экранов и окон...</div>}
             {!loading && filtered.length === 0 && <div className="empty-hint">Нет доступных источников</div>}
             {!loading &&
@@ -114,6 +118,7 @@ export const ScreenShareModal: React.FC<ScreenShareModalProps> = ({
                 <button
                   key={src.id}
                   type="button"
+                  aria-pressed={selectedId === src.id}
                   className={`source-card ${selectedId === src.id ? 'selected' : ''}`}
                   onClick={() => setSelectedId(src.id)}
                 >
@@ -268,6 +273,9 @@ export const ScreenShareModal: React.FC<ScreenShareModalProps> = ({
         </div>
 
         <div className="modal-footer">
+          <span className="share-selection" role="status" title={selectedSource?.name}>
+            {selectedSource?.name || (isWindowSelected ? 'Выберите окно' : 'Выберите экран')}
+          </span>
           <button type="button" className="btn-ghost" onClick={onClose}>
             Отмена
           </button>

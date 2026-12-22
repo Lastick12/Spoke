@@ -202,9 +202,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <Dialog onClose={onClose} capturingKey={!!recordingField}>
-      <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
+      <div className="modal modal-wide preferences" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2 id="dialog-title">Настройки</h2>
+          <h2 id="dialog-title">Настройки <span className="nav-crumb">/</span> {{
+            audio: 'Звук', hotkeys: 'Клавиши', network: 'Связь', app: 'Приложение',
+            profile: 'Профиль', appearance: 'Внешний вид', notifications: 'Уведомления',
+          }[tab]}</h2>
           <button className="icon-btn" onClick={onClose} title="Закрыть">
             <X size={18} />
           </button>
@@ -235,7 +238,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </aside>
 
-          <div className="settings-content">
+          <div className="settings-content" key={tab}>
             {tab === 'audio' && (
               <div className="settings-stack">
                 <div className="two-col">

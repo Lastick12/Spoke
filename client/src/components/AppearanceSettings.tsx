@@ -1,13 +1,9 @@
 import React, { useState } from 'react';
 import { ImagePlus, Trash2 } from 'lucide-react';
-import type { InterfaceTheme, UserSettings } from '../types';
+import type { UserSettings } from '../types';
+import { themeBrightnessLabel } from '../appearance';
 import { resizeWebP } from '../imageAssets';
 
-const themes: { value: InterfaceTheme; label: string }[] = [
-  { value: 'dark', label: 'Тёмная' },
-  { value: 'light', label: 'Светлая' },
-  { value: 'amoled', label: 'AMOLED' },
-];
 const accents = ['#5865f2', '#2477d4', '#0d9f84', '#d58a24', '#d45087', '#8758d8'];
 
 export function AppearanceSettings({ settings, onChange }: {
@@ -27,9 +23,11 @@ export function AppearanceSettings({ settings, onChange }: {
     } finally { setBusy(false); }
   };
   return <div className="settings-stack appearance-settings">
-    <div className="field"><span>Тема</span><div className="theme-picker">{themes.map(theme =>
-      <button key={theme.value} type="button" className={`theme-choice ${theme.value} ${settings.theme === theme.value ? 'active' : ''}`}
-        onClick={() => onChange({ theme: theme.value })}><span className="theme-sample"><i/><i/><i/></span>{theme.label}</button>)}</div>
+    <div className="field"><div className="field-row"><span>Тон интерфейса</span><span className="vol-label">{themeBrightnessLabel(settings.themeBrightness)}</span></div>
+      <input className="theme-tone-range" type="range" min={0} max={100} value={settings.themeBrightness}
+        aria-label="Тон интерфейса" aria-valuetext={themeBrightnessLabel(settings.themeBrightness)}
+        onChange={event => onChange({ themeBrightness: Number(event.target.value) })}/>
+      <div className="theme-tone-scale"><span>Светлее</span><span>Темнее</span></div>
     </div>
     <div className="field"><span>Акцентный цвет</span><div className="accent-picker">{accents.map(color =>
       <button key={color} type="button" className={`color-swatch ${settings.accentColor === color ? 'active' : ''}`}
@@ -45,13 +43,15 @@ export function AppearanceSettings({ settings, onChange }: {
         <label className="btn-ghost file-button"><ImagePlus size={15}/>Выбрать<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
           onChange={event => { void chooseBackground(event.target.files?.[0]); event.target.value = ''; }}/></label>
       </div>
-      {settings.backgroundImage && <div className="background-preview" style={{ backgroundImage: `url("${settings.backgroundImage}")` }}>
-        <span style={{ backgroundColor: `rgba(0,0,0,${settings.backgroundDim / 100})` }}/>
+      {settings.backgroundImage && <div className="background-preview">
+        <div className="background-preview-image" style={{ backgroundImage: `url("${settings.backgroundImage}")`, filter: `blur(${settings.backgroundBlur / 4}px)` }}/>
+        <span style={{ backgroundColor: 'var(--canvas)', opacity: 1 - settings.backgroundVisibility / 100 }}/>
         <button type="button" className="icon-btn" title="Удалить фон" onClick={() => onChange({ backgroundImage: '' })}><Trash2 size={16}/></button>
       </div>}
     </div>
-    <label className="field"><div className="field-row"><span>Затемнение фона</span><span className="vol-label">{settings.backgroundDim}%</span></div>
-      <input type="range" min={0} max={80} value={settings.backgroundDim} disabled={!settings.backgroundImage} onChange={event => onChange({ backgroundDim: Number(event.target.value) })}/></label>
+    <label className="field"><div className="field-row"><span>Видимость фона</span><span className="vol-label">{settings.backgroundVisibility}%</span></div>
+      <input type="range" min={0} max={60} value={settings.backgroundVisibility} disabled={!settings.backgroundImage} onChange={event => onChange({ backgroundVisibility: Number(event.target.value) })}/>
+      <p className="help-text">Больше значение — заметнее изображение за панелями.</p></label>
     <label className="field"><div className="field-row"><span>Размытие фона</span><span className="vol-label">{settings.backgroundBlur}</span></div>
       <input type="range" min={0} max={20} value={settings.backgroundBlur} disabled={!settings.backgroundImage} onChange={event => onChange({ backgroundBlur: Number(event.target.value) })}/></label>
     {error && <div className="error-box">{error}</div>}

@@ -1,4 +1,11 @@
-import type { DenoiserEngine, UserSettings } from './types';
+import type { DenoiserEngine, InterfaceTheme, UserSettings } from './types';
+import { normalizeThemeBrightness } from './appearance';
+
+type StoredUserSettings = Partial<UserSettings> & {
+  rnnoiseEnabled?: boolean;
+  theme?: InterfaceTheme;
+  backgroundDim?: number;
+};
 
 function makeIdentity(): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -29,11 +36,11 @@ export const DEFAULT_SETTINGS: UserSettings = {
   displayName: '',
   avatarColor: '#5865f2',
   profileStatus: 'online',
-  theme: 'dark',
+  themeBrightness: 75,
   accentColor: '#5865f2',
   density: 'comfortable',
   backgroundImage: '',
-  backgroundDim: 35,
+  backgroundVisibility: 35,
   backgroundBlur: 0,
   notificationSounds: {},
   serverAddress: '',
@@ -62,6 +69,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   soundEffects: true,
   userVolumes: {},
   streamVolumes: {},
+  volumeBeforeMute: {},
   sharePreset: {
     resolution: '1080p',
     fps: 60,
@@ -75,7 +83,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
 
 const STORAGE_KEY = 'vc_client_settings_v1';
 
-function migrateDenoiser(saved: Partial<UserSettings> & { rnnoiseEnabled?: boolean }): DenoiserEngine {
+function migrateDenoiser(saved: StoredUserSettings): DenoiserEngine {
   if (
     saved.denoiser === 'gtcrn' ||
     saved.denoiser === 'rnnoise' ||
@@ -88,14 +96,22 @@ function migrateDenoiser(saved: Partial<UserSettings> & { rnnoiseEnabled?: boole
   return 'gtcrn';
 }
 
+function migrateBackgroundVisibility(saved: StoredUserSettings | null) {
+  const value = Number(saved?.backgroundVisibility);
+  if (Number.isFinite(value)) return Math.max(0, Math.min(60, Math.round(value)));
+  const legacyDim = Number(saved?.backgroundDim);
+  if (!Number.isFinite(legacyDim)) return DEFAULT_SETTINGS.backgroundVisibility;
+  return Math.max(15, Math.min(60, Math.round(15 + (80 - legacyDim) / 80 * 45)));
+}
+
 export async function loadUserSettings(): Promise<UserSettings> {
-  let saved: (Partial<UserSettings> & { rnnoiseEnabled?: boolean }) | null = null;
+  let saved: StoredUserSettings | null = null;
   try {
     if (window.vcAPI) {
-      saved = (await window.vcAPI.loadSettings()) as (Partial<UserSettings> & { rnnoiseEnabled?: boolean }) | null;
+      saved = (await window.vcAPI.loadSettings()) as StoredUserSettings | null;
     } else {
       const raw = localStorage.getItem(STORAGE_KEY);
-      saved = raw ? (JSON.parse(raw) as Partial<UserSettings> & { rnnoiseEnabled?: boolean }) : null;
+      saved = raw ? (JSON.parse(raw) as StoredUserSettings) : null;
     }
   } catch {
     saved = null;
@@ -109,16 +125,19 @@ export async function loadUserSettings(): Promise<UserSettings> {
     identity,
     avatarColor: saved?.avatarColor || pickAvatarColorForIdentity(identity),
     profileStatus: ['online','away','dnd','invisible'].includes(saved?.profileStatus || '') ? saved!.profileStatus! : 'online',
-    theme: ['dark','light','amoled'].includes(saved?.theme || '') ? saved!.theme! : 'dark',
+    themeBrightness: saved?.themeBrightness != null
+      ? normalizeThemeBrightness(saved.themeBrightness)
+      : saved?.theme === 'light' ? 0 : saved?.theme === 'amoled' ? 100 : 75,
     accentColor: /^#[0-9a-f]{6}$/i.test(saved?.accentColor || '') ? saved!.accentColor! : DEFAULT_SETTINGS.accentColor,
     density: saved?.density === 'compact' ? 'compact' : 'comfortable',
     backgroundImage: /^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(saved?.backgroundImage || '') ? saved!.backgroundImage! : '',
-    backgroundDim: Math.max(0, Math.min(80, Number(saved?.backgroundDim ?? 35))),
+    backgroundVisibility: migrateBackgroundVisibility(saved),
     backgroundBlur: Math.max(0, Math.min(20, Number(saved?.backgroundBlur ?? 0))),
     notificationSounds: { ...(saved?.notificationSounds || {}) },
     savedServers: Array.isArray(saved?.savedServers) ? saved.savedServers : [],
     userVolumes: { ...(saved?.userVolumes || {}) },
     streamVolumes: { ...(saved?.streamVolumes || {}) },
+    volumeBeforeMute: { ...(saved?.volumeBeforeMute || {}) },
     sharePreset: {
       ...DEFAULT_SETTINGS.sharePreset,
       ...(saved?.sharePreset || {}),

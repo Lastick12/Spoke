@@ -1,18 +1,17 @@
-// Local integration fixture. Never touches the portable server or its credentials.
+// Isolated test data. Never use the portable server's configuration or credentials.
 const { fork } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
 const root = path.resolve(__dirname, '..');
 
 function fixture(port, overrides = {}, direct = false) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-integration-'));
-  const serverRoot = process.env.VC_TEST_SERVER || path.join(root, 'server');
-  const executable = path.join(serverRoot, 'bin', 'livekit-server.exe');
-  fs.copyFileSync(executable, path.join(temp, 'livekit-server.exe'));
+  const serverRoot = path.resolve(process.env.VC_TEST_SERVER || path.join(root, 'server'));
+  // LiveKit resolves ../bin from the data directory. Keep the executable path
+  // stable so Windows Firewall can reuse the same permission across runs.
+  const temp = fs.mkdtempSync(path.join(serverRoot, '.vc-stage-test-'));
   const config = {
     serverName: 'Команда', password: randomBytes(16).toString('hex'),
     apiPort: port, livekitPort: port + 1, tcpPort: port + 2, udpPort: port + 3, ...overrides,
@@ -86,7 +85,7 @@ function fixture(port, overrides = {}, direct = false) {
     },
     async dispose() {
       await this.stop();
-      if (path.dirname(temp) !== os.tmpdir() || !path.basename(temp).startsWith('vc-integration-')) throw new Error('Invalid temp root');
+      if (path.dirname(temp) !== serverRoot || !/^\.vc-stage-test-[a-zA-Z0-9]{6}$/.test(path.basename(temp))) throw new Error('Invalid temp root');
       fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     },
   };

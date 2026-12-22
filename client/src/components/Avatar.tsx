@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { pickAvatarColorForIdentity } from '../settings';
 import type { ParticipantPresence, ServerSession } from '../types';
 
 const cache = new Map<string, Promise<string>>();
@@ -108,7 +109,7 @@ export function Avatar({ person, session, className = 'mini-avatar', speaking = 
   const animatedUrl = useAsset(session, person.animatedAvatar, speaking && !customSrc);
   const src = customSrc || (speaking && animatedUrl ? animatedUrl : staticUrl);
   const status = person.status || 'online';
-  const baseColor = color || person.avatarColor || '#566480';
+  const baseColor = color || person.avatarColor || pickAvatarColorForIdentity(person.identity);
   return <div className={`${className} ${speaking ? 'speaking' : ''} ${src ? 'has-image' : ''}`}
     style={{ backgroundColor: src ? 'transparent' : baseColor, '--avatar': baseColor } as React.CSSProperties}>
     {!src && initials(person.name)}

@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import { ChevronDown, Crown, HeadphoneOff, MicOff, Volume2 } from 'lucide-react';
 import type {Badge,ParticipantPresence,RoomInfo,ServerSession} from '../types';
 import {AssetImage,Avatar} from './Avatar';
 import {encodedDataUrl,resizeWebP} from '../imageAssets';
@@ -7,10 +8,13 @@ export type Run=(cmd:Record<string,unknown>)=>unknown;
 export function badgeColor(p:ParticipantPresence, badges:Badge[],owner:Badge){
  return p.role==='owner'?owner.color:badges.find(b=>p.badges?.includes(b.id)&&b.color)?.color||undefined;
 }
+export function roleColorStyle(color?:string):React.CSSProperties|undefined{
+ return color?({'--role-color':color} as React.CSSProperties):undefined;
+}
 export function Roles({badges,rank,run,can,owner,session}:{session:ServerSession;owner:Badge;badges:Badge[];rank:number;run:Run;can:(p:string)=>boolean}){
  const [id,select]=useState(''),[edit,set]=useState<Badge>({id:'',color:'#87afff',name:'',separate:false,rights:[]}),[iconDraft,setIcon]=useState<string>();
  const blank:Badge={id:'',name:'',color:'#87afff',separate:false,rights:[]};
- return <><div className="role-list">{[owner,...badges,blank].map((r,i)=><button key={r.id} style={{color:r.color}} className="btn-ghost" aria-pressed={id===r.id}
+ return <><div className="role-list">{[owner,...badges,blank].map((r,i)=><button key={r.id} style={roleColorStyle(r.color)} className="btn-ghost" aria-pressed={id===r.id}
  draggable={rank<0&&r.id!=='owner'&&!!r.id&&r.id!=='all'} onDragStart={e=>e.dataTransfer.setData('role',r.id)}
  onDragOver={e=>e.preventDefault()} onDrop={e=>{const badge=e.dataTransfer.getData('role');if(badge&&r.id&&r.id!=="owner")run({action:'sortBadge',badge,before:r.id})}}
  onClick={()=>{select(r.id);set(r);setIcon(undefined)}}><AssetImage session={session} token={r.icon} className="badge-icon" fallback={null}/>{r.name||'+ Новая роль'}</button>)}</div>
@@ -33,11 +37,43 @@ export function RoomAccess({room,badges,run,expanded}:{expanded?:boolean;room:Ro
  <button className="btn-ghost" onClick={()=>run({action:'access',room:room.id,allowed,limit})}>Применить</button></details>
 }
 export function Members({users,badges,rooms,menu,drag,owner,session}:{session:ServerSession;owner:Badge;users:ParticipantPresence[];badges:Badge[];rooms:RoomInfo[];menu:(e:React.MouseEvent,p:ParticipantPresence)=>void;drag:(p:ParticipantPresence)=>React.HTMLAttributes<HTMLElement>}){
- return <aside className="members"><strong>Участники · {users.length}</strong>
- {[...(owner.separate?[owner]:[]),...badges.filter(b=>b.separate),{id:'rest',name:'В сети'}].map(b=>{
- const group=users.filter(p=>(p.role==='owner'?(owner.separate?'owner':'rest'):badges.find(r=>r.separate&&p.badges?.includes(r.id))?.id||'rest')===b.id);
- return group.length?<details key={b.id} open><summary>{b.name} · {group.length}</summary>{group.map(p=><div key={p.identity} className="member-row" {...drag(p)} onContextMenu={e=>menu(e,p)}>
- <Avatar person={p} session={session} speaking={p.speaking} showStatus/>
- <div className="person-summary"><b style={{color:badgeColor(p,badges,owner)}}>{p.name}</b><small>{p.customStatus||(p.role==='owner'?owner.name:badges.find(b=>p.badges?.includes(b.id))?.name)}{p.roomId?' · '+(rooms.find(r=>r.id===p.roomId)?.name||''):''} {p.muted?' · Без микрофона':''}{p.streaming?' · Эфир':''}</small></div></div>)}</details>:null
- })}</aside>
+ const groups = [...(owner.separate ? [owner] : []), ...badges.filter(b => b.separate), {id:'rest', name:'В сети'}];
+ const grouped = new Map<string, ParticipantPresence[]>();
+ for (const p of users) {
+   const group = p.role === 'owner' ? (owner.separate ? owner.id : 'rest')
+     : badges.find(b => b.separate && p.badges?.includes(b.id))?.id || 'rest';
+   if (!grouped.has(group)) grouped.set(group, []);
+   grouped.get(group)!.push(p);
+ }
+ return <aside className="members" aria-label="Участники">
+   <strong>Участники <span>{users.length}</span></strong>
+   {!users.length && <p className="no-results">Участники не найдены</p>}
+   {groups.map(group => {
+     const people = grouped.get(group.id);
+     if (!people) return null;
+     return <details key={group.id} open>
+       <summary><ChevronDown size={14}/><span>{group.name}</span> — {people.length}</summary>
+       {people.map(p => {
+         const badge = p.role === 'owner' ? owner : badges.find(b => p.badges?.includes(b.id));
+         const room = rooms.find(r => r.id === p.roomId);
+         const roleName = badge && !badge.separate && badge.id !== 'all' ? badge.name : '';
+         const subtitle = p.customStatus || [roleName, room?.name].filter(Boolean).join(' · ') || badge?.name;
+         return <div key={p.identity} className="member-row" {...drag(p)} onContextMenu={e => menu(e,p)}>
+           <Avatar person={p} session={session} speaking={p.speaking} showStatus/>
+           <div className="person-summary">
+             <div className="member-heading"><b title={p.name} style={roleColorStyle(badgeColor(p,badges,owner))}>{p.name}</b>
+               {badge?.icon ? <AssetImage session={session} token={badge.icon} className="badge-icon" fallback={null}/>
+                 : p.role === 'owner' && <Crown size={14} className="owner-crown" aria-label="Владелец"/>}
+             </div>
+             {subtitle && <small title={subtitle}>
+               {!p.customStatus && room && <Volume2 size={13}/>}<span>{subtitle}</span>
+             </small>}
+           </div>
+           {p.streaming && <span className="live-pill">В эфире</span>}
+           {p.deafened ? <HeadphoneOff size={15}/> : p.muted && <MicOff size={15}/>}
+         </div>;
+       })}
+     </details>;
+   })}
+ </aside>
 }

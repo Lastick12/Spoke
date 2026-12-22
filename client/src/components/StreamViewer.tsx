@@ -23,7 +23,7 @@ interface StreamViewerProps {
   compact: boolean;
   bitrateKbps?: number | null;
   volumePct: number;
-  onVolumeChange: (pct: number) => void;
+  onVolumeChange: (pct: number | 'toggle') => void;
   onClose: () => void;
 }
 
@@ -245,8 +245,10 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => onVolumeChange(volumePct > 0 ? 0 : 100)}
-                title="Звук трансляции"
+                onClick={() => onVolumeChange('toggle')}
+                aria-label="Звук трансляции"
+                data-tip="Звук трансляции"
+                data-tip-pos="bottom"
               >
                 {volumePct === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
               </button>
@@ -256,51 +258,70 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
                 max={200}
                 value={volumePct}
                 onChange={(e) => onVolumeChange(Number(e.target.value))}
+                aria-label={`Громкость трансляции: ${volumePct}%`}
                 title={`Громкость трансляции: ${volumePct}%`}
               />
               <span className="vol-label">{volumePct}%</span>
             </div>
           )}
-          {devMode && (
-          <button
-            type="button"
-            className={`icon-btn ${showStats ? 'active' : ''}`}
-            onClick={() => setShowStats((v) => !v)}
-            title="Статистика видеопотока (кодек, битрейт, FPS)"
-          >
-            <Info size={15} />
-          </button>
-          )}
-          <button
-            type="button"
-            className={`icon-btn ${poppedOut ? 'active' : ''}`}
-            onClick={poppedOut ? closePopout : openPopout}
-            title={poppedOut ? 'Вернуть в главное окно' : 'Вынести в отдельное окно (на 2-й монитор)'}
-          >
-            <ExternalLink size={15} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setFillMode((v) => !v)}
-            title={fillMode ? 'По размеру окна' : 'Заполнить кадр'}
-          >
-            {fillMode ? <Shrink size={15} /> : <Expand size={15} />}
-          </button>
-          <button type="button" className="icon-btn" onClick={toggleFullscreen} title="Во весь экран">
-            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
-          <button
-            type="button"
-            className="icon-btn danger"
-            onClick={() => {
-              closePopout();
-              onClose();
-            }}
-            title="Закрыть просмотр"
-          >
-            <X size={16} />
-          </button>
+          <div className="stream-btn-group">
+            {devMode && (
+            <button
+              type="button"
+              className={`icon-btn ${showStats ? 'active' : ''}`}
+              onClick={() => setShowStats((v) => !v)}
+              aria-label="Статистика видеопотока"
+              data-tip="Статистика потока"
+              data-tip-pos="bottom"
+            >
+              <Info size={15} />
+            </button>
+            )}
+            <button
+              type="button"
+              className={`icon-btn ${poppedOut ? 'active' : ''}`}
+              onClick={poppedOut ? closePopout : openPopout}
+              aria-label={poppedOut ? 'Вернуть в главное окно' : 'Вынести в отдельное окно'}
+              data-tip={poppedOut ? 'Вернуть в окно' : 'В отдельное окно'}
+              data-tip-pos="bottom"
+            >
+              <ExternalLink size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setFillMode((v) => !v)}
+              aria-label={fillMode ? 'По размеру окна' : 'Заполнить кадр'}
+              data-tip={fillMode ? 'По размеру окна' : 'Заполнить кадр'}
+              data-tip-pos="bottom"
+            >
+              {fillMode ? <Shrink size={15} /> : <Expand size={15} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Выйти из полного экрана' : 'Во весь экран'}
+              data-tip={isFullscreen ? 'Выйти из полного экрана' : 'Во весь экран'}
+              data-tip-pos="bottom"
+            >
+              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn danger"
+              onClick={() => {
+                closePopout();
+                onClose();
+              }}
+              aria-label="Закрыть просмотр"
+              data-tip="Закрыть просмотр"
+              data-tip-pos="bottom"
+              data-tip-align="end"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
       </div>
 

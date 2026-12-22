@@ -11,7 +11,7 @@ import { AVATAR_PALETTE } from '../settings';
 import { AssetImage, Avatar, ProfileBanner } from './Avatar';
 import { Dialog } from './Dialog';
 import { Actions, canModerate } from './Management';
-import { badgeColor } from './Roles';
+import { badgeColor, roleColorStyle } from './Roles';
 
 const STATUS_OPTIONS: { value: PresenceStatus; label: string; hint?: string }[] = [
   { value: 'online', label: 'В сети' },
@@ -37,7 +37,7 @@ export interface ProfileCardProps {
   isWatching?: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
-  onUserVolume: (identity: string, vol: number) => void;
+  onUserVolume: (identity: string, vol: number | 'toggle') => void;
   onStreamVolume: (identity: string, vol: number) => void;
   onToggleWatch?: () => void;
   onCommand: (cmd: Record<string, unknown>) => Promise<unknown>;
@@ -297,7 +297,7 @@ export function ProfileCard({
         ) : (
           <>
             <div className="person-identity-block">
-              <h2 id="dialog-title" style={{ color: badgeColor(person, badges, ownerStyle) }}>{person.name}</h2>
+              <h2 id="dialog-title" style={roleColorStyle(badgeColor(person, badges, ownerStyle))}>{person.name}</h2>
               <span className="person-presence">
                 {rooms.find(r => r.id === person.roomId)?.name || currentStatusLabel}
                 {person.deafened ? ' · Звук выключен' : person.muted ? ' · Микрофон выключен' : ''}
@@ -334,7 +334,7 @@ export function ProfileCard({
             {(shownRoles.length > 0 || assignableRoles.length > 0) && (
               <div className="profile-chips">
                 {shownRoles.map(b => (
-                  <span key={b.id} style={{ color: b.color }}>
+                  <span key={b.id} style={roleColorStyle(b.color)}>
                     <AssetImage session={session} token={b.icon} className="badge-icon" fallback={null}/>
                     {b.name}
                   </span>
@@ -351,7 +351,7 @@ export function ProfileCard({
             {!isSelf && rolePickerOpen && assignableRoles.length > 0 && (
               <div className="card-role-picker">
                 {assignableRoles.map(b => (
-                  <label key={b.id} style={{ color: b.color }}>
+                  <label key={b.id} style={roleColorStyle(b.color)}>
                     <input
                       type="checkbox"
                       checked={person.badges?.includes(b.id) || false}
@@ -418,7 +418,7 @@ export function ProfileCard({
                   </div>
                   <div className="profile-vol-controls">
                     <button type="button" className="icon-btn" title={vol === 0 ? 'Включить голос' : 'Заглушить для себя'}
-                      onClick={() => onUserVolume(person.identity, vol > 0 ? 0 : 100)}>
+                      onClick={() => onUserVolume(person.identity, 'toggle')}>
                       {vol === 0 ? <VolumeX size={16}/> : <Volume2 size={16}/>}
                     </button>
                     <input type="range" min={0} max={200} value={vol}

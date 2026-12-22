@@ -23,7 +23,7 @@
 .members .member-row {display:flex;align-items:center;gap:10px;padding:8px;overflow-wrap:anywhere}
 .members small,.profile-roles label {display:block;color:var(--text-2);margin-top:4px}
 .member-row, .participant-card {border-radius:8px;transition:background .12s}
-.member-row:hover,.participant-card:hover {background:#ffffff12!important}
+.member-row:hover {background:#ffffff12}
 [draggable=true]{cursor:grab}
 .room-item.drop-ok {outline:2px solid var(--green)}
 .room-item.drop-no {outline:2px solid var(--red)}
@@ -61,4 +61,4 @@
 .profile-chips {display:flex;flex-wrap:wrap;gap:6px}
 .profile-chips span {background:var(--bg-3);border-radius:12px;padding:4px 9px;font-size:12px}
 .member-row:not([draggable=true]),.participant-card:not([draggable=true]) {cursor:pointer}
-@media(max-width:1000px){.app-shell .members {position:absolute;right:0;top:49px;bottom:0;z-index:12;width:218px;box-shadow:-12px 0 24px #0004}.app-shell .network-bar{gap:2px}.quick-search input{width:78px}}
+@media(max-width:1000px){.app-shell .network-bar{gap:2px}.quick-search input{width:78px}}

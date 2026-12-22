@@ -84,11 +84,11 @@ export interface UserSettings {
   displayName: string;
   avatarColor: string;
   profileStatus: PresenceStatus;
-  theme: InterfaceTheme;
+  themeBrightness: number;
   accentColor: string;
   density: InterfaceDensity;
   backgroundImage: string;
-  backgroundDim: number;
+  backgroundVisibility: number;
   backgroundBlur: number;
   notificationSounds: Partial<Record<NotificationCue, string>>;
   serverAddress: string;
@@ -121,6 +121,7 @@ export interface UserSettings {
   soundEffects: boolean;
   userVolumes: Record<string, number>; // identity -> 0..200
   streamVolumes: Record<string, number>; // identity -> 0..200
+  volumeBeforeMute: Record<string, number>; // voice:<identity> or stream:<identity>
   sharePreset: {
     resolution: ShareResolution;
     fps: 30 | 60;

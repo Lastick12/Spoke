@@ -1,5 +1,5 @@
 // Run using Electron. Tests use an isolated profile, virtual media and a private local SFU.
-const { app } = require('electron');
+const { app, desktopCapturer, nativeImage } = require('electron');
 const { fixture, root } = require('./server-fixture.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,6 +16,11 @@ for (const flag of ['use-fake-device-for-media-stream', 'use-fake-ui-for-media-s
   app.commandLine.appendSwitch(flag);
 }
 app.disableHardwareAcceleration();
+// Use synthetic sources so smoke tests never enumerate the user's windows.
+desktopCapturer.getSources = async () => ['window', 'screen'].map(kind => ({
+  id: kind + ':1:0', name: kind === 'window' ? 'Тестовое окно' : 'Тестовый экран',
+  thumbnail: nativeImage.createEmpty(),
+}));
 process.argv.push('--start-hidden');
 delete process.env.VITE_DEV_SERVER_URL;
 const snapshots = path.join(root, '.test-runs', 'screens');
@@ -44,7 +49,7 @@ async function run() {
   const window = await ready;
   const js = code => window.webContents.executeJavaScript(code, true);
   const title = selector => `document.querySelector(${JSON.stringify(selector)})`;
-  const click = selector => js(title(selector) + '.click()');
+  const click = selector => js(`(() => { const target = ${title(selector)}; if (!target) throw new Error('Missing click target: ' + ${JSON.stringify(selector)}); target.click(); })()`);
   const until = async (condition, name, timeout = 12000) => {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
@@ -292,16 +297,38 @@ async function run() {
   await click('.room-item');
   await until(inVoice, 'join voice', 30000);
   if (developer) {
-  await until("document.querySelector('.connection-summary')?.textContent.match(/UDP|TCP/)", 'ICE stats');
-  } else {
-    await plain();
-    await click('.voice-actions button');
-    await until(title('.share-options'), 'screen share');
-    await plain();
-    await click('.modal-header button');
-  }
+    await until("document.querySelector('.connection-summary')?.textContent.match(/UDP|TCP/)", 'ICE stats');
+  } else await plain();
+  window.setContentSize(920, 600);
+  await click('.voice-actions button');
+  await until(title('.source-card'), 'share sources');
+  if (!developer) await plain();
+  assert.ok(await js("document.querySelector('.sources-grid').clientHeight >= document.querySelector('.source-card').offsetHeight"));
+  const startDisabled = "document.querySelector('.modal-footer .btn-primary').disabled";
+  assert.ok(await js(startDisabled));
+  await click('.share-tabs-row .segmented button:last-child');
+  await click('.source-card');
+  assert.equal(await js(startDisabled), false);
+  await click('.share-tabs-row .segmented button:first-child');
+  assert.ok(await js(startDisabled), 'hidden screen must not be shared');
+  await click('.source-card');
+  await click('.share-tabs-row > .btn-ghost');
+  await until(title('.source-card'), 'refreshed sources');
+  assert.ok(await js(startDisabled), 'refresh requires a new selection');
+  await click('.modal-header button');
+  window.setContentSize(1000, 650);
+  console.log('PASS visible sources and explicit selection');
   if (process.env.VC_TEST_MOD) {
     const host=await require('./server-fixture.cjs').signed(vc,new URL(vc.ownerInvite).searchParams.get('p'));
+    const lock = await vc.request('/api/manage', {
+      ticket: host.ticket, action: 'access', room: 'gaming', limit: 0, allowed: ['closed'],
+    });
+    assert.equal(lock.status, 200);
+    await click('.room-block + .room-block .room-item');
+    await until("document.querySelector('.error-box')?.textContent.includes('Нет доступа')", 'closed room');
+    assert.ok(await js(inVoice), 'refused switch must preserve the previous call');
+    assert.ok(await js("document.querySelector('.room-item.active')?.textContent.includes('Основная')"));
+    await click('.error-box .icon-btn');
     const identity=host.state.users.find(p=>p.identity!==host.identity).identity;
     const moderate = (action, enabled) => vc.request('/api/manage', {
       ticket:host.ticket,identity, action, enabled,
@@ -337,7 +364,7 @@ async function run() {
     const image=await js(`(()=>{const c=document.createElement('canvas');c.width=128;c.height=128;const x=c.getContext('2d');x.fillStyle='#5865f2';x.fillRect(0,0,128,128);x.fillStyle='white';x.fillRect(40,40,48,48);return c.toDataURL('image/webp',.8).split(',')[1]})()`);
     const banner=await js(`(()=>{const c=document.createElement('canvas');c.width=960;c.height=240;const x=c.getContext('2d');x.fillStyle='#303441';x.fillRect(0,0,960,240);x.fillStyle='#8792b0';x.fillRect(0,150,960,90);return c.toDataURL('image/webp',.8).split(',')[1]})()`);
     const setFile=(selector,base64,name,type)=>js(`(()=>{const input=${title(selector)};const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(base64)}),c=>c.charCodeAt(0))],${JSON.stringify(name)},{type:${JSON.stringify(type)}}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await click('.dock-btns button[title="Настройки"]');
+    await click('.dock-btns button[aria-label="Настройки"]');
     await click('.settings-nav button:nth-child(5)');
     await until(title('.profile-settings'),'profile settings');
     await setFile('.profile-settings input[data-kind="avatar"]',gif,'avatar.gif','image/gif');
@@ -349,19 +376,42 @@ async function run() {
     await until("document.querySelector('.settings-save-row')?.textContent.includes('Профиль сохранён')",'profile saved');
     await capture('21-profile-editor');
     await click('.settings-nav button:nth-child(6)');
-    await click('.theme-choice.light');
+    await fill('.theme-tone-range', '0');
     assert.equal(await js("document.documentElement.dataset.theme"),'light');
+    assert.equal(await js("document.documentElement.style.getPropertyValue('--canvas')"),'#ffffff');
     await click('.accent-picker .color-swatch:nth-child(2)');
     await click('.appearance-settings .segmented button:last-child');
     assert.equal(await js("document.documentElement.dataset.density"),'compact');
     await capture('18-light-theme');
-    await click('.theme-choice.amoled');
+    await fill('.theme-tone-range', '25');
+    assert.equal(await js("document.documentElement.dataset.theme"),'light');
+    assert.notEqual(await js("document.documentElement.style.getPropertyValue('--canvas')"),'#ffffff');
+    await capture('18a-gray-theme');
+    await fill('.theme-tone-range', '49');
+    const beforeMiddle = await js("getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()");
+    await fill('.theme-tone-range', '50');
+    const afterMiddle = await js("getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()");
+    const channels = color => color.match(/[0-9a-f]{2}/gi).map(value => parseInt(value, 16));
+    const left = channels(beforeMiddle), right = channels(afterMiddle);
+    assert.ok(Math.max(...left.map((value, index) => Math.abs(value - right[index]))) <= 6, `tone jump: ${beforeMiddle} -> ${afterMiddle}`);
+    await capture('18ab-middle-theme');
+    await fill('.theme-tone-range', '60');
+    assert.equal(await js("document.documentElement.dataset.theme"),'dark');
+    await capture('18b-graphite-theme');
+    await fill('.theme-tone-range', '100');
     assert.equal(await js("document.documentElement.dataset.theme"),'amoled');
     await setFile('.background-setting input[type=file]',image,'background.webp','image/webp');
     await until(title('.app-shell.has-background'),'local background');
+    await fill('.appearance-settings input[type=range][min="0"][max="60"]', '50');
+    assert.equal(await js("document.documentElement.style.getPropertyValue('--background-opacity')"),'50%');
     await capture('19-amoled-background');
+    await fill('.theme-tone-range', '0');
+    await click('.modal-header .icon-btn');
+    await capture('19a-light-background');
+    await click('.dock-btns button[aria-label="Настройки"]');
+    await click('.settings-nav button:nth-child(6)');
     await click('.background-preview button');
-    await click('.theme-choice.dark');
+    await fill('.theme-tone-range', '75');
     await click('.appearance-settings .segmented button:first-child');
     await click('.settings-nav button:nth-child(7)');
     const wav=Buffer.alloc(444);
@@ -388,12 +438,21 @@ async function run() {
     await until("document.querySelector('.user-info-btn .presence-dot.online')",'online status restored');
     await click('.self-popover-card .person-close');
     const other=await require('./server-fixture.cjs').signed(vc,vc.config.password);
-    const uploaded=await vc.request('/api/profile',{ticket:other.ticket,avatar:image,animatedAvatar:gif,customStatus:'Гиф работает'});
+    const uploaded=await vc.request('/api/profile',{ticket:other.ticket,avatar:image,animatedAvatar:gif,customStatus:'Ш'.repeat(64)});
     assert.equal(uploaded.status,200,uploaded.data.error);
     assert.equal((await vc.request('/api/token',{password:vc.config.password,encryptedMedia:true,identity:other.identity,ticket:other.ticket,roomId:'main'})).status,200);
     other.ws.send(JSON.stringify({type:'presence',roomId:'main'}));
-    const remoteCard=`[...document.querySelectorAll('.participant-card')].find(e=>e.textContent.includes('Тест'))`;
+    const remoteCard=`document.querySelector('.participant-card:has(.card-vol-row)')`;
     await until(`${remoteCard}?.querySelector('.big-avatar img')`,'remote avatar');
+    const status = `${remoteCard}.querySelector('.participant-status')`;
+    assert.ok(await js(`${status}.clientWidth <= ${status}.parentElement.clientWidth && ${status}.title.length === 64`));
+    await fill('.card-vol-row input', '36');
+    await click('.card-vol-row button');
+    assert.equal(await js("document.querySelector('.card-vol-row input').value"), '0');
+    await js(`${remoteCard}.click()`);
+    await click('.profile-vol-controls button');
+    assert.equal(await js("document.querySelector('.card-vol-row input').value"), '36');
+    await click('.person-close');
     const staticSrc=await js(`${remoteCard}.querySelector('.big-avatar img').src`);
     other.ws.send(JSON.stringify({type:'presence',speaking:true}));
     await until(`${remoteCard}?.querySelector('.big-avatar img')?.src!==${JSON.stringify(staticSrc)}`,'GIF while speaking');
@@ -444,6 +503,10 @@ async function run() {
   await until("!document.querySelector('.modal-header')", 'Escape closes settings', 3000);
   await click('.stage-header-left button');
   await until("!document.querySelector('.sidebar') && document.querySelector('.call-dock .dock-btns')", 'controls visible');
+  assert.ok(await js(`[...document.querySelectorAll('.call-dock button')].every(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })`), 'members must not cover call controls');
   await click('.stage-header-left button');
   await vc.stop();
   await until("document.querySelector('.server-sub')?.textContent.includes('Восстанавливаю')", 'server offline');

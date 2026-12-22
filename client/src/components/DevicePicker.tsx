@@ -1,11 +1,13 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {ChevronDown,Check} from 'lucide-react';
 
 export function DevicePicker({kind,current,choose}:{
   kind:'audioinput'|'audiooutput';current:string;choose:(id:string)=>void
 }){
   const [list,setList]=useState<MediaDeviceInfo[]|null>(null);
+  const [shiftX,setShiftX]=useState(0);
   const ref=useRef<HTMLDivElement>(null);
+  const popRef=useRef<HTMLDivElement>(null);
   const label=kind==='audioinput'?'Микрофон':'Устройство вывода';
   useEffect(()=>{
     if(!list)return;
@@ -15,15 +17,23 @@ export function DevicePicker({kind,current,choose}:{
     document.addEventListener('keydown',escape);
     return ()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape)};
   },[list]);
+  useLayoutEffect(()=>{
+    if(!list||!popRef.current){setShiftX(0);return}
+    const r=popRef.current.getBoundingClientRect();
+    let dx=0;
+    if(r.right>window.innerWidth-8)dx=window.innerWidth-8-r.right;
+    if(r.left+dx<8)dx+=8-(r.left+dx);
+    setShiftX(dx);
+  },[list]);
   return <div ref={ref} className="device-picker">
-    <button className="device-arrow" title={label} aria-expanded={!!list} onClick={async()=>{
+    <button type="button" className="device-arrow" aria-label={label} data-tip={label} aria-expanded={!!list} onClick={async()=>{
       if(list)return setList(null);
       const devices=await navigator.mediaDevices.enumerateDevices().catch(()=>[]);
       setList(devices.filter(d=>d.kind===kind&&d.deviceId&&d.deviceId!=='default'));
     }}><ChevronDown size={13}/></button>
-    {list&&<div className="device-list"><strong>{label}</strong>
+    {list&&<div ref={popRef} className="device-list" style={shiftX?{transform:`translateX(${shiftX}px)`}:undefined}><strong>{label}</strong>
       {[{deviceId:'default',label:'По умолчанию'},...list].map((d,i)=>
-        <button key={d.deviceId} onClick={()=>{choose(d.deviceId);setList(null)}}>
+        <button type="button" key={d.deviceId} onClick={()=>{choose(d.deviceId);setList(null)}}>
           {d.label||label+' '+i}{current===d.deviceId&&<Check size={14}/>}
         </button>)}
     </div>}
