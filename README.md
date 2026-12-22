@@ -1,5 +1,10 @@
 # Spoke
 
+> [!NOTE]
+> В разработке этого проекта активно использовался ИИ. Исходный код полностью открыт — перед использованием вы можете проверить его и собрать приложение самостоятельно по инструкции ниже.
+> [!NOTE]
+> This project was developed with extensive use of AI tools. The source code is fully open, so you can review it and build the app from source using the instructions below.
+
 Портативный голосовой чат с показом экрана для Windows 10/11 x64 на базе LiveKit SFU и Electron. Сервер запускается на обычном ПК хоста без Docker, VPS и сторонних сервисов.
 
 ![Экран подключения Spoke](docs/screenshots/login.png)
