@@ -12,6 +12,7 @@ const limits = {
   banner: { width: 960, height: 240, bytes: 100 * 1024 },
   gif: { width: 512, height: 512, bytes: 512 * 1024 },
 } as const;
+const bannerGifLimit = { width: 1024, height: 576, bytes: 1024 * 1024 } as const;
 
 function uint24LE(data: Buffer, offset: number): number {
   return data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16);
@@ -60,27 +61,37 @@ function decodeBase64(value: string, maxBytes: number): Buffer {
   return data;
 }
 
-export function validateAsset(data: Buffer, kind: AssetKind): void {
+function isGifHeader(data: Buffer): boolean {
+  if (data.length < 13) return false;
+  const sig = data.toString('ascii', 0, 6);
+  return sig === 'GIF87a' || sig === 'GIF89a';
+}
+
+export function validateAsset(data: Buffer, kind: AssetKind): 'webp' | 'gif' {
   const limit = limits[kind];
-  if (data.length > limit.bytes) throw new Error('Изображение превышает допустимый размер.');
-  if (kind === 'gif') {
-    const signature = data.toString('ascii', 0, 6);
-    if (data.length < 13 || (signature !== 'GIF87a' && signature !== 'GIF89a')) throw new Error('Нужен файл GIF.');
+  if (kind === 'gif' || (kind === 'banner' && isGifHeader(data))) {
+    const gifLimit = kind === 'banner' ? bannerGifLimit : limits.gif;
+    if (data.length > gifLimit.bytes) throw new Error('Изображение превышает допустимый размер.');
+    if (!isGifHeader(data)) throw new Error('Нужен файл GIF.');
     const width = data.readUInt16LE(6);
     const height = data.readUInt16LE(8);
-    if (!width || !height || width > limit.width || height > limit.height) throw new Error('GIF должен быть не больше 512 × 512.');
-    return;
+    if (!width || !height || width > gifLimit.width || height > gifLimit.height) {
+      throw new Error(`GIF должен быть не больше ${gifLimit.width} × ${gifLimit.height}.`);
+    }
+    return 'gif';
   }
+  if (data.length > limit.bytes) throw new Error('Изображение превышает допустимый размер.');
   const dimensions = webPDimensions(data);
   if (!dimensions || dimensions.animated || dimensions.width !== limit.width || dimensions.height !== limit.height) {
-    throw new Error(kind === 'banner' ? 'Баннер должен быть WebP 960 × 240.' : `Нужен статичный WebP ${limit.width} × ${limit.height}.`);
+    throw new Error(kind === 'banner' ? 'Баннер должен быть WebP 960 × 240 или GIF.' : `Нужен статичный WebP ${limit.width} × ${limit.height}.`);
   }
+  return 'webp';
 }
 
 export function saveAsset(baseDir: string, kind: AssetKind, encoded: string): string {
-  const data = decodeBase64(encoded, limits[kind].bytes);
-  validateAsset(data, kind);
-  const extension = kind === 'gif' ? 'gif' : 'webp';
+  const maxDecode = kind === 'banner' ? bannerGifLimit.bytes : limits[kind].bytes;
+  const data = decodeBase64(encoded, maxDecode);
+  const extension = validateAsset(data, kind);
   const token = crypto.createHash('sha256').update(data).digest('hex') + '.' + extension;
   const directory = path.join(baseDir, 'profile-assets');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -96,7 +107,7 @@ export function readAsset(baseDir: string, token: string): { file: string; size:
   const file = path.join(baseDir, 'profile-assets', token);
   try {
     const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > limits.gif.bytes) return null;
+    if (!stat.isFile() || stat.size > bannerGifLimit.bytes) return null;
     return { file, size: stat.size, type: token.endsWith('.gif') ? 'image/gif' : 'image/webp' };
   } catch {
     return null;

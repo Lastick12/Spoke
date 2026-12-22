@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Camera, Trash2 } from 'lucide-react';
 import type { ParticipantPresence, PresenceStatus, ServerSession, UserSettings } from '../types';
 import { post, ServerError } from '../network/endpoints';
-import { encodedDataUrl, prepareAvatar, resizeWebP } from '../imageAssets';
+import { encodedDataUrl, prepareAvatar, prepareBanner } from '../imageAssets';
 import { AVATAR_PALETTE } from '../settings';
 import { Avatar, ProfileBanner } from './Avatar';
 
@@ -26,6 +26,7 @@ export function ProfileSettings({ settings, profile, session, onChange }: {
   const [avatar, setAvatar] = useState<string>();
   const [animatedAvatar, setAnimatedAvatar] = useState<string>();
   const [banner, setBanner] = useState<string>();
+  const [bannerType, setBannerType] = useState<'image/webp' | 'image/gif'>('image/webp');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
@@ -48,9 +49,13 @@ export function ProfileSettings({ settings, profile, session, onChange }: {
   const chooseBanner = async (file?: File) => {
     if (!file) return;
     setBusy(true); setError(''); setSaved(false);
-    try { setBanner((await resizeWebP(file, 960, 240, 100 * 1024)).base64); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Не удалось обработать баннер.'); }
-    finally { setBusy(false); }
+    try {
+      const next = await prepareBanner(file);
+      setBanner(next.base64);
+      setBannerType(next.type);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось обработать баннер.');
+    } finally { setBusy(false); }
   };
   const save = async () => {
     if (!name.trim() || busy) return;
@@ -69,15 +74,27 @@ export function ProfileSettings({ settings, profile, session, onChange }: {
     } finally { setBusy(false); }
   };
 
+  const previewAvatarSrc = avatar ? encodedDataUrl(avatar) : null;
+  const previewBannerSrc = banner !== undefined ? (banner ? encodedDataUrl(banner, bannerType) : null) : undefined;
+
   return <div className="settings-stack profile-settings">
     <div className="profile-editor-preview">
-      {banner !== undefined
-        ? <div className="profile-banner" style={{ backgroundColor: settings.avatarColor }}>{banner && <img src={encodedDataUrl(banner)} alt=""/>}</div>
-        : <ProfileBanner token={person.banner} session={session} color={settings.avatarColor}/>}
+      <ProfileBanner
+        token={person.banner}
+        customSrc={previewBannerSrc}
+        avatarToken={avatar === '' ? undefined : person.avatar}
+        avatarSrc={previewAvatarSrc}
+        session={session}
+        color={settings.avatarColor}
+      />
       <div className="profile-editor-avatar">
-        {avatar !== undefined && avatar
-          ? <div className="profile-avatar"><img src={encodedDataUrl(avatar)} alt=""/></div>
-          : <Avatar person={{ ...person, name, avatarColor: settings.avatarColor, avatar: avatar === '' ? undefined : person.avatar }} session={session} className="profile-avatar" showStatus/>}
+        <Avatar
+          person={{ ...person, name, avatarColor: settings.avatarColor, avatar: avatar === '' ? undefined : person.avatar, status }}
+          customSrc={previewAvatarSrc}
+          session={session}
+          className="profile-avatar"
+          showStatus
+        />
       </div>
       <div className="profile-editor-name"><strong>{name || 'Ваше имя'}</strong><span>{customStatus || statuses.find(item => item.value === status)?.label}</span></div>
     </div>
@@ -92,14 +109,14 @@ export function ProfileSettings({ settings, profile, session, onChange }: {
 
     <div className="profile-upload-row">
       <div><strong>Аватар</strong><p className="help-text">PNG, JPEG, WebP или GIF до 512 КБ. GIF оживает, когда вы говорите.</p></div>
-      <label className="btn-ghost file-button"><Camera size={15}/>Выбрать<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy}
+      <label className="btn-ghost file-button"><Camera size={15}/>Выбрать<input type="file" data-kind="avatar" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy}
         onChange={event => { void chooseAvatar(event.target.files?.[0]); event.target.value = ''; }}/></label>
       {(person.avatar || avatar) && <button type="button" className="icon-btn" title="Удалить аватар" disabled={busy}
         onClick={() => { setAvatar(''); setAnimatedAvatar(''); setSaved(false); }}><Trash2 size={16}/></button>}
     </div>
     <div className="profile-upload-row">
-      <div><strong>Баннер профиля</strong><p className="help-text">Изображение обрезается до широкого формата 4:1.</p></div>
-      <label className="btn-ghost file-button"><Camera size={15}/>Выбрать<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+      <div><strong>Баннер профиля</strong><p className="help-text">PNG, JPEG, WebP (4:1) или анимированный GIF до 1 МБ.</p></div>
+      <label className="btn-ghost file-button"><Camera size={15}/>Выбрать<input type="file" data-kind="banner" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy}
         onChange={event => { void chooseBanner(event.target.files?.[0]); event.target.value = ''; }}/></label>
       {(person.banner || banner) && <button type="button" className="icon-btn" title="Удалить баннер" disabled={busy}
         onClick={() => { setBanner(''); setSaved(false); }}><Trash2 size={16}/></button>}

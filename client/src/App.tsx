@@ -52,6 +52,7 @@ import { MicPipeline, type ActiveDenoiserStatus } from './audio/micPipeline';
 import { NativeLoopbackAudio } from './audio/loopbackPlayer';
 import { RemoteAudioManager } from './audio/remoteAudioManager';
 import { playCue, setCustomSounds, setDoNotDisturb, setSoundsEnabled } from './audio/sounds';
+import { ProfileCard } from './components/ProfileCard';
 import { collectPeerStats, hasActiveMedia, setTransportMode } from './network/transportPatch';
 import { asWebSocket, fallbackServers, getRelay, login, post, savedLogin, ServerError, type Login } from './network/endpoints';
 import { rtcOptions } from './network/checkVoice';
@@ -132,6 +133,7 @@ export const App: React.FC = () => {
   const [watchedIdentities, setWatchedIdentities] = useState<string[]>([]);
   const [watchedTracksMap, setWatchedTracksMap] = useState<Record<string, Track | null>>({});
   const [profile,openProfile]=useState<string>();
+  const [selfPopoverOpen, setSelfPopoverOpen] = useState(false);
   const [collapsed,fold]=useState<string[]>(()=>JSON.parse(localStorage.getItem('foldedChannels')||'[]'));
   const [editing,editRoom]=useState<{room:RoomInfo;rename:boolean;category?:boolean}|null>(null);
   const [deleting,askDelete]=useState<RoomInfo|null>(null);
@@ -629,7 +631,7 @@ export const App: React.FC = () => {
 
   // Start / restart processed mic pipeline and publish into active LiveKit room
   useEffect(() => {
-    if (lobbyProblem) {setManagement(null);openProfile(undefined);void leaveVoiceRoom(true);}
+    if (lobbyProblem) {setManagement(null);openProfile(undefined);setSelfPopoverOpen(false);void leaveVoiceRoom(true);}
   }, [lobbyProblem, leaveVoiceRoom]);
 
   const publishProcessedMic = useCallback(
@@ -1767,7 +1769,12 @@ export const App: React.FC = () => {
           )}
 
           <div className="user-dock">
-            <div className="user-info">
+            <button
+              type="button"
+              className={`user-info user-info-btn ${selfPopoverOpen ? 'open' : ''}`}
+              onClick={() => { setSelfPopoverOpen(v => !v); openProfile(undefined); }}
+              title="Открыть свой профиль и статус"
+            >
               <Avatar person={selfView} session={session} speaking={localSpeaking} color={settings.avatarColor} showStatus/>
               <div className="user-name-wrap">
                 <strong>{settings.displayName}</strong>
@@ -1777,7 +1784,7 @@ export const App: React.FC = () => {
                     : settings.inputMode === 'ptt' ? `Рация (${settings.pttKey})` : activeDenoiser === 'gtcrn' ? 'GTCRN' : activeDenoiser === 'rnnoise' ? 'RNNoise' : 'Голос по порогу'}
                 </span>
               </div>
-            </div>
+            </button>
 
             <div className="dock-btns">
               <button
@@ -2188,23 +2195,68 @@ export const App: React.FC = () => {
         {sidebarCollapsed && dock}
       </main>
       {membersOpen && session.secureRoles && <Members session={session} owner={ownerStyle} users={users.filter(p=>matches(p.name)||rooms.some(r=>r.id===p.roomId&&matches(r.name)))} badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
-      {person&&<Dialog onClose={()=>openProfile(undefined)}>
-        <section className="modal person-card" onClick={e=>e.stopPropagation()}>
-          <ProfileBanner token={person.banner} session={session} color={avatarColorFor(person)}/>
-          <button className="icon-btn person-close" title="Закрыть" onClick={()=>openProfile(undefined)}><X size={18}/></button>
-          <div className="person-profile-head"><Avatar person={person} session={session} className="profile-avatar" color={avatarColorFor(person)}
-            speaking={person.identity===settings.identity?localSpeaking:Boolean(remoteSpeakingMap[person.identity]||person.speaking)} showStatus/></div>
-          <div className="person-content">
-            <h2 id="dialog-title" style={{color:badgeColor(person,badges,ownerStyle)}}>{person.name}</h2>
-            {person.customStatus&&<p className="person-custom-status">{person.customStatus}</p>}
-            <span className="person-presence">{rooms.find(r=>r.id===person.roomId)?.name||({online:'В сети',away:'Отошёл',dnd:'Не беспокоить',invisible:'Невидимый'}[person.status||'online'])}{person.deafened?' · Звук выключен':person.muted?' · Микрофон выключен':''}{person.streaming?' · В эфире':''}</span>
-            <div className="profile-chips">{[ownerStyle,...badges].filter(b=>b.id==='owner'?person.role==='owner':person.badges?.includes(b.id)).map(b=><span key={b.id} style={{color:b.color}}>
-              <AssetImage session={session} token={b.icon} className="badge-icon" fallback={null}/>{b.name}</span>)}</div>
-            {person.about&&<div className="person-about"><strong>Обо мне</strong><p>{person.about}</p></div>}
-            <small>Устройство · {person.identity.slice(0,8)}</small>
-          </div>
-        </section>
-      </Dialog>}
+      {selfPopoverOpen && (
+        <ProfileCard
+          mode="popover"
+          person={selfView}
+          isSelf
+          speaking={localSpeaking}
+          avatarColor={settings.avatarColor}
+          session={session}
+          settings={settings}
+          ownerStyle={ownerStyle}
+          badges={badges}
+          rooms={rooms}
+          rank={rank}
+          can={can}
+          onClose={() => setSelfPopoverOpen(false)}
+          onUpdateSettings={updateSettings}
+          onUserVolume={handleUserVolume}
+          onStreamVolume={handleStreamVolume}
+          onCommand={command}
+          onModAction={(cmd, target) => {
+            if (cmd.action === 'ban') setManagement({ ban: target });
+            else void post(session.baseUrl, '/api/manage', { ticket: session.ticket, ...cmd })
+              .catch(e => setVoiceError(e instanceof ServerError ? e.message : 'Не удалось применить действие.'));
+          }}
+        />
+      )}
+      {person && (() => {
+        const matchedStream = availableStreams.find(s => s.identity === person.identity);
+        const isWatching = watchedIdentities.includes(person.identity);
+        return (
+          <ProfileCard
+            mode="modal"
+            person={person}
+            isSelf={person.identity === settings.identity}
+            speaking={person.identity === settings.identity ? localSpeaking : Boolean(remoteSpeakingMap[person.identity] || person.speaking)}
+            avatarColor={avatarColorFor(person)}
+            session={session}
+            settings={settings}
+            ownerStyle={ownerStyle}
+            badges={badges}
+            rooms={rooms}
+            rank={rank}
+            can={can}
+            hasStream={Boolean(matchedStream)}
+            isWatching={isWatching}
+            onClose={() => openProfile(undefined)}
+            onUpdateSettings={updateSettings}
+            onUserVolume={handleUserVolume}
+            onStreamVolume={handleStreamVolume}
+            onToggleWatch={matchedStream ? () => {
+              if (isWatching) closeStreamViewer(person.identity);
+              else openStreamViewer(matchedStream);
+            } : undefined}
+            onCommand={command}
+            onModAction={(cmd, target) => {
+              if (cmd.action === 'ban') setManagement({ ban: target });
+              else void post(session.baseUrl, '/api/manage', { ticket: session.ticket, ...cmd })
+                .catch(e => setVoiceError(e instanceof ServerError ? e.message : 'Не удалось применить действие.'));
+            }}
+          />
+        );
+      })()}
       {editing&&<Dialog onClose={()=>editRoom(null)}>
         <div className="modal delete-room" onClick={e=>e.stopPropagation()}>
           <div className="modal-header"><h2 id="dialog-title">{editing.category?'Категория комнаты':editing.rename?'Переименовать комнату':'Доступ и лимит мест'}</h2>

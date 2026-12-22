@@ -75,6 +75,24 @@ export async function prepareAvatar(file: File): Promise<{ avatar: string; anima
   return { avatar: avatar.base64, animatedAvatar: animated.base64 };
 }
 
+export async function prepareBanner(file: File): Promise<{ base64: string; type: 'image/webp' | 'image/gif' }> {
+  if (file.type === 'image/gif' || /\.gif$/i.test(file.name)) {
+    if (file.size > 1024 * 1024) throw new Error('GIF-баннер должен быть не больше 1 МБ.');
+    const image = await decodeImage(file);
+    try {
+      const source = dimensions(image);
+      if (!source.width || !source.height || source.width > 1024 || source.height > 576) {
+        throw new Error('GIF-баннер должен быть не больше 1024 × 576.');
+      }
+    } finally {
+      if ('close' in image) image.close();
+    }
+    return { base64: (await blobBase64(file)).base64, type: 'image/gif' };
+  }
+  const encoded = await resizeWebP(file, 960, 240, 100 * 1024);
+  return { base64: encoded.base64, type: 'image/webp' };
+}
+
 export function encodedDataUrl(base64: string, type = 'image/webp'): string {
   return `data:${type};base64,${base64}`;
 }

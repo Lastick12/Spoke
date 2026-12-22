@@ -160,7 +160,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.8.0',
+    version: '1.8.1',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -627,7 +627,7 @@ async function main(): Promise<void> {
 
   async function updateProfile(req: IncomingMessage, res: ServerResponse) {
     const b = await readJsonBody<{ticket?:string;identity?:string;about?:string;customStatus?:string;
-      status?:PresenceStatus;avatarColor?:string;avatar?:string;animatedAvatar?:string;banner?:string}>(req, 2 * 1024 * 1024);
+      status?:PresenceStatus;avatarColor?:string;avatar?:string;animatedAvatar?:string;banner?:string}>(req, 3 * 1024 * 1024);
     const ip = getRemoteIp(req);
     const caller=[...sessions.values()].find(s=>sameSecret(b.ticket,s.ticket)&&s.ip===ip&&s.ws.readyState===WebSocket.OPEN);
     if(!caller){recordAuthFailure(ip);return sendJson(res,403,{ok:false,error:'Войдите на сервер.'});}
@@ -1184,7 +1184,7 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.8.0 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.8.1 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
   console.log(`  Вход до:                ${config.expires ? new Date(config.expires).toLocaleString('ru-RU') : 'бессрочно'}`);
