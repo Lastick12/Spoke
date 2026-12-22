@@ -49,6 +49,7 @@ try {
   }
   Copy-Item -LiteralPath "$root\README.md" -Destination "$serverOut\README.txt"
   Copy-Item -LiteralPath "$root\LICENSE" -Destination "$serverOut\LICENSE.txt"
+  Copy-Item -LiteralPath "$root\docs" -Destination "$serverOut\docs" -Recurse
   & "$PSScriptRoot\build-patch-only.ps1" -Notes $Notes -UpdatesDir "$serverOut\updates"
 
   Push-Location "$root\client"
@@ -68,6 +69,7 @@ try {
   if ($check) { throw 'Unexpected local data in release' }
   Copy-Item -LiteralPath "$root\README.md" -Destination "$deliver\README.txt"
   Copy-Item -LiteralPath "$root\LICENSE" -Destination "$deliver\LICENSE.txt"
+  Copy-Item -LiteralPath "$root\docs" -Destination "$deliver\docs" -Recurse
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $hashList = foreach ($part in 'Spoke-Client','Spoke-Server') {
     $archive = Join-Path $deliver "$part-$version-win-x64.zip"
