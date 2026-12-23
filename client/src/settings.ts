@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   autoConnect: false,
   launchAtStartup: false,
   minimizeToTray: true,
+  checkGithubUpdates: true,
   inputDeviceId: 'default',
   outputDeviceId: 'default',
   denoiser: 'gtcrn',
@@ -138,6 +139,7 @@ export async function loadUserSettings(): Promise<UserSettings> {
     userVolumes: { ...(saved?.userVolumes || {}) },
     streamVolumes: { ...(saved?.streamVolumes || {}) },
     volumeBeforeMute: { ...(saved?.volumeBeforeMute || {}) },
+    checkGithubUpdates: saved?.checkGithubUpdates !== false,
     sharePreset: {
       ...DEFAULT_SETTINGS.sharePreset,
       ...(saved?.sharePreset || {}),

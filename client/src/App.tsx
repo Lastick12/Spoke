@@ -80,6 +80,7 @@ import type {
   RoomInfo,
   HostStatus,
   UpdateManifest,
+  UpdateSource,
   UserSettings,
 } from './types';
 
@@ -199,9 +200,11 @@ export const App: React.FC = () => {
   } | null>(null);
   const [addingRoom, setAddingRoom] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
-  const [availableUpdate, setAvailableUpdate] = useState<UpdateManifest | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{ manifest: UpdateManifest; source: UpdateSource } | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<string | null>(null);
 
   useEffect(() => {
     showSettingsModalRef.current = showSettingsModal;
@@ -354,6 +357,10 @@ export const App: React.FC = () => {
     if (!session || !session.baseUrl.startsWith('https://') || !window.vcAPI?.getLocalBuildInfo) return;
     let cancelled = false;
 
+    const offerUpdate = (manifest: UpdateManifest, source: UpdateSource) => {
+      setAvailableUpdate(prev => (!prev || manifest.buildId > prev.manifest.buildId ? { manifest, source } : prev));
+    };
+
     const checkUpdate = async () => {
       try {
         const localInfo = await window.vcAPI!.getLocalBuildInfo();
@@ -375,7 +382,7 @@ export const App: React.FC = () => {
           !cancelled &&
           data.manifest.buildId > localInfo.buildId
         ) {
-          setAvailableUpdate(data.manifest);
+          offerUpdate(data.manifest, 'server');
         }
       } catch {
         // ignore update check failure
@@ -390,15 +397,53 @@ export const App: React.FC = () => {
     };
   }, [session]);
 
+  const checkGithubUpdates = useCallback(async (manual = false) => {
+    if (!window.vcAPI?.checkGithubUpdate) return;
+    if (manual) {
+      setCheckingUpdates(true);
+      setUpdateCheckStatus(null);
+      setUpdateError(null);
+    }
+    try {
+      const res = await window.vcAPI.checkGithubUpdate();
+      if (res.ok && res.available && res.manifest) {
+        setAvailableUpdate(prev => (!prev || res.manifest!.buildId > prev.manifest.buildId ? { manifest: res.manifest!, source: 'github' } : prev));
+        if (manual) setUpdateCheckStatus(`Доступно обновление Spoke ${res.manifest.version}`);
+      } else if (manual) {
+        setUpdateCheckStatus(res.ok ? `Установлена актуальная версия${res.latestVersion ? ` (${res.latestVersion})` : ''}` : (res.error || 'Не удалось проверить обновления'));
+      }
+    } catch {
+      if (manual) setUpdateCheckStatus('Не удалось проверить обновления');
+    } finally {
+      if (manual) setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!settingsLoaded || !settings.checkGithubUpdates || !window.vcAPI?.checkGithubUpdate) return;
+    const startup = window.setTimeout(() => void checkGithubUpdates(false), 3000);
+    const periodic = window.setInterval(() => void checkGithubUpdates(false), 6 * 60 * 60 * 1000);
+    return () => {
+      clearTimeout(startup);
+      clearInterval(periodic);
+    };
+  }, [settingsLoaded, settings.checkGithubUpdates, checkGithubUpdates]);
+
   const handleApplyUpdate = useCallback(async () => {
-    if (!session || !availableUpdate || !window.vcAPI?.applyUpdate) return;
+    if (!availableUpdate || !window.vcAPI?.applyUpdate) return;
+    if (availableUpdate.source === 'server' && !session) return;
     setUpdatingApp(true);
     setUpdateError(null);
-    const res = await window.vcAPI.applyUpdate({
-      packageUrl: `${session.baseUrl}/api/update/package`,
-      password: session.password,
-      manifest: availableUpdate,
-    });
+    const res = await window.vcAPI.applyUpdate(
+      availableUpdate.source === 'github'
+        ? { source: 'github', manifest: availableUpdate.manifest }
+        : {
+            source: 'server',
+            packageUrl: `${session!.baseUrl}/api/update/package`,
+            password: session!.password,
+            manifest: availableUpdate.manifest,
+          },
+    );
     if (!res.ok) {
       setUpdatingApp(false);
       setUpdateError(res.error || 'Не удалось установить обновление');
@@ -1817,6 +1862,10 @@ export const App: React.FC = () => {
         initialAddOpen={hubAddOpen}
         onAddOpened={() => setHubAddOpen(false)}
         onReturnToServer={() => focusLobby(call || view)}
+        availableUpdate={availableUpdate?.manifest || null}
+        updatingApp={updatingApp}
+        updateError={updateError}
+        onApplyUpdate={() => void handleApplyUpdate()}
       />
       {library.dialogs}
     </div>;
@@ -2305,11 +2354,11 @@ export const App: React.FC = () => {
                 <Download size={17} color="#a5b4fc" />
                 <div>
                   <strong>
-                    Доступно обновление Spoke ({availableUpdate.version},{' '}
-                    {(availableUpdate.sizeBytes / 1024 / 1024).toFixed(1)} МБ)
+                    Доступно обновление Spoke ({availableUpdate.manifest.version},{' '}
+                    {(availableUpdate.manifest.sizeBytes / 1024 / 1024).toFixed(1)} МБ)
                   </strong>
                   <span>
-                    {availableUpdate.notes} При перезапуске встроенный сервер остановится, участники отключатся.
+                    {availableUpdate.manifest.notes} При перезапуске встроенный сервер остановится, участники отключатся.
                   </span>
                 </div>
               </div>
@@ -2738,6 +2787,12 @@ export const App: React.FC = () => {
           onToggleMicTest={handleToggleMicTest}
           onChange={updateSettings}
           onClose={() => setShowSettingsModal(false)}
+          availableUpdate={availableUpdate?.manifest || null}
+          updatingApp={updatingApp}
+          checkingUpdates={checkingUpdates}
+          updateCheckStatus={updateCheckStatus}
+          onCheckUpdates={() => void checkGithubUpdates(true)}
+          onApplyUpdate={() => void handleApplyUpdate()}
         />
       )}
       {toasts.length > 0 && (

@@ -1,8 +1,8 @@
 import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
-import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles, UserRound, Palette, Bell } from 'lucide-react';
+import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles, UserRound, Palette, Bell, Download, Loader2, RefreshCw } from 'lucide-react';
 import type { ActiveDenoiserStatus } from '../audio/micPipeline';
-import type { DenoiserEngine, NetDiagnostics, ServerSession, UserSettings } from '../types';
+import type { DenoiserEngine, NetDiagnostics, ServerSession, UpdateManifest, UserSettings } from '../types';
 import { ProfileSettings } from './ProfileSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { NotificationSettings } from './NotificationSettings';
@@ -22,6 +22,12 @@ interface SettingsModalProps {
   onToggleMicTest: (enabled: boolean) => void;
   onChange: (patch: Partial<UserSettings>) => void;
   onClose: () => void;
+  availableUpdate?: UpdateManifest | null;
+  updatingApp?: boolean;
+  checkingUpdates?: boolean;
+  updateCheckStatus?: string | null;
+  onCheckUpdates?: () => void;
+  onApplyUpdate?: () => void;
 }
 
 const DENOISER_OPTIONS: { value: DenoiserEngine; label: string; hint: string }[] = [
@@ -132,6 +138,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleMicTest,
   onChange,
   onClose,
+  availableUpdate,
+  updatingApp = false,
+  checkingUpdates = false,
+  updateCheckStatus,
+  onCheckUpdates,
+  onApplyUpdate,
 }) => {
   const [tab, setTab] = useState<'audio' | 'hotkeys' | 'network' | 'app' | 'profile' | 'appearance' | 'notifications'>(networkFirst ? 'network' : 'audio');
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
@@ -616,6 +628,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <span>Запускать Spoke вместе с Windows</span>
                 </label>
+
+                <div>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={settings.checkGithubUpdates}
+                      onChange={(e) => onChange({ checkGithubUpdates: e.target.checked })}
+                    />
+                    <span>Проверять обновления на GitHub</span>
+                  </label>
+                  <p className="help-text">
+                    Подписанные патчи загружаются с официального репозитория Spoke. Обновления от подключённого сервера работают независимо.
+                  </p>
+                  <div className="update-check-row">
+                    {onCheckUpdates && (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-xs"
+                        disabled={checkingUpdates || updatingApp}
+                        onClick={onCheckUpdates}
+                      >
+                        {checkingUpdates ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                        <span>{checkingUpdates ? 'Проверяю…' : 'Проверить обновления'}</span>
+                      </button>
+                    )}
+                    {availableUpdate && onApplyUpdate && (
+                      <button
+                        type="button"
+                        className="btn-primary btn-xs"
+                        disabled={updatingApp}
+                        onClick={onApplyUpdate}
+                      >
+                        {updatingApp ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+                        <span>{updatingApp ? 'Обновление…' : `Обновить до ${availableUpdate.version}`}</span>
+                      </button>
+                    )}
+                    {updateCheckStatus && <span className="update-check-status">{updateCheckStatus}</span>}
+                  </div>
+                </div>
 
                 <p className="help-text">
                   Щёлкните правой кнопкой по значку Spoke рядом с часами, чтобы выключить звук или выйти.

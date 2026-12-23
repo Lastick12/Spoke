@@ -5,12 +5,12 @@ import { Dialog } from './Dialog';
 import { initials, type Library } from './ServerRail';
 import { hostKey, savedKey, sameServer } from '../servers';
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Headphones, Loader2, LockKeyhole,
+import { Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Download, Headphones, Loader2, LockKeyhole,
   Mic, MicOff, MonitorOff, HeadphoneOff, Pencil, PhoneOff, Play, Plus, Pin, Server, Settings2, Square, Star, Trash2, X } from 'lucide-react';
 import { normalizeServerUrl, parseInviteString } from '../settings';
 import { checkVoice } from '../network/checkVoice';
 import { describeConnectionError, fallbackServers, login, ServerError, type Access, type Login } from '../network/endpoints';
-import type { HostStatus, SavedServer, ServerSession, TransportMode, UserSettings } from '../types';
+import type { HostStatus, SavedServer, ServerSession, TransportMode, UpdateManifest, UserSettings } from '../types';
 import { Avatar } from './Avatar';
 import { ProfileSettings } from './ProfileSettings';
 import { encodedDataUrl } from '../imageAssets';
@@ -37,10 +37,15 @@ interface Props {
   navigationError: string;
   onAddOpened: () => void;
   initialAddOpen?: boolean;
+  availableUpdate?: UpdateManifest | null;
+  updatingApp?: boolean;
+  updateError?: string | null;
+  onApplyUpdate?: () => void;
 }
 
 export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, onSavedChange, onPreferences, onConnected,
-  activeSession, activeCall, onReturnToServer, library, onAddOpened, navigationError, initialAddOpen = false }) => {
+  activeSession, activeCall, onReturnToServer, library, onAddOpened, navigationError, initialAddOpen = false,
+  availableUpdate, updatingApp = false, updateError, onApplyUpdate }) => {
   const { savedServers } = settings;
   const { hosts, entries, ask, context, togglePin, isPinned } = library;
   const [access, setAccess] = useState<Access>({
@@ -210,6 +215,30 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
         <div><h1>Серверы</h1><p>Выберите сервер или запустите свой</p></div>
         <span className="hub-version">Spoke {version}</span>
       </header>
+      {availableUpdate && onApplyUpdate && (
+        <div className="update-banner hub-update-banner">
+          <div className="update-banner-left">
+            <Download size={17} color="#a5b4fc" />
+            <div>
+              <strong>
+                Доступно обновление Spoke ({availableUpdate.version},{' '}
+                {(availableUpdate.sizeBytes / 1024 / 1024).toFixed(1)} МБ)
+              </strong>
+              <span>{availableUpdate.notes || 'Установите обновление и перезапустите Spoke.'}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-primary btn-xs"
+            disabled={updatingApp}
+            onClick={onApplyUpdate}
+          >
+            {updatingApp ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+            <span>{updatingApp ? 'Обновление...' : 'Обновить и перезапустить'}</span>
+          </button>
+        </div>
+      )}
+      {updateError && <div className="error-box">Ошибка обновления: {updateError}</div>}
       <div className="hub-server-list">
         {!ownRows.length && !remoteRows.length && <div className="hub-empty">
           <SignalScene/>

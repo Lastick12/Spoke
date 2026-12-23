@@ -38,6 +38,17 @@ export interface UpdateManifest {
   signature: string;
 }
 
+export type UpdateSource = 'server' | 'github';
+
+export interface GithubUpdateCheckResult {
+  ok: boolean;
+  available: boolean;
+  manifest?: UpdateManifest;
+  upToDate?: boolean;
+  latestVersion?: string;
+  error?: string;
+}
+
 export interface ParticipantPresence {
   badges?:string[]; rank?:number;
   role?: ServerSession['role'];
@@ -120,6 +131,7 @@ export interface UserSettings {
   autoConnect: boolean;
   launchAtStartup: boolean;
   minimizeToTray: boolean;
+  checkGithubUpdates: boolean;
   inputDeviceId: string;
   outputDeviceId: string;
   denoiser: DenoiserEngine;
@@ -233,9 +245,11 @@ export interface VcElectronAPI {
   capturePttOnce: () => Promise<string | null>;
   getLocalBuildInfo: () => Promise<{ version: string; buildId: string; isPackaged: boolean }>;
   verifyUpdate: (manifest: UpdateManifest) => Promise<boolean>;
+  checkGithubUpdate: () => Promise<GithubUpdateCheckResult>;
   applyUpdate: (payload: {
-    packageUrl: string;
-    password: string;
+    source?: UpdateSource;
+    packageUrl?: string;
+    password?: string;
     manifest: UpdateManifest;
   }) => Promise<{ ok: boolean; error?: string }>;
   startNativeLoopback: (options?: {

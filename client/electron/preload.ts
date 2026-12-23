@@ -49,9 +49,12 @@ const api = {
     ipcRenderer.invoke('update:get-build-info'),
   verifyUpdate: (manifest: import('../src/types').UpdateManifest): Promise<boolean> =>
     ipcRenderer.invoke('update:verify', manifest),
+  checkGithubUpdate: (): Promise<import('../src/types').GithubUpdateCheckResult> =>
+    ipcRenderer.invoke('update:check-github'),
   applyUpdate: (payload: {
-    packageUrl: string;
-    password: string;
+    source?: 'server' | 'github';
+    packageUrl?: string;
+    password?: string;
     manifest: import('../src/types').UpdateManifest;
   }): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('update:apply', payload),
   startNativeLoopback: (options?: {

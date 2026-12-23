@@ -22,7 +22,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installHost } from './host';
 import { installServerTrust } from './trust';
-import { readPatch, signedUpdate } from './patchSecurity';
+import {
+  fetchGithubAsset,
+  GITHUB_MANIFEST_URL,
+  GITHUB_PACKAGE_URL,
+  readPatch,
+  signedUpdate,
+  verifyManifestSignature,
+} from './patchSecurity';
 import type { UpdateManifest } from '../src/types';
 import installerScript from './apply-update.ps1';
 
@@ -639,13 +646,39 @@ if (!gotLock) {
     };
     handle('update:get-build-info', buildInfo);
     handle('update:verify', (_, manifest: UpdateManifest) => signedUpdate(manifest, buildInfo()));
+    handle('update:check-github', async () => {
+      const localInfo = buildInfo();
+      try {
+        const res = await fetchGithubAsset(net.fetch, GITHUB_MANIFEST_URL, 10000, `Spoke/${localInfo.version}`);
+        if (res.status === 404) {
+          return { ok: true, available: false, upToDate: true, latestVersion: localInfo.version };
+        }
+        if (!res.ok) {
+          return { ok: false, available: false, error: 'Не удалось связаться с GitHub.' };
+        }
+        const raw = await res.text();
+        if (raw.length > 16384) {
+          return { ok: false, available: false, error: 'Некорректный файл обновления.' };
+        }
+        const manifest = JSON.parse(raw.replace(/^\uFEFF/, '')) as UpdateManifest;
+        if (!verifyManifestSignature(manifest)) {
+          return { ok: false, available: false, error: 'Подпись обновления не прошла проверку.' };
+        }
+        if (localInfo.isPackaged && signedUpdate(manifest, localInfo)) {
+          return { ok: true, available: true, manifest, latestVersion: manifest.version };
+        }
+        return { ok: true, available: false, upToDate: true, latestVersion: manifest.version };
+      } catch {
+        return { ok: false, available: false, error: 'Нет доступа к GitHub.' };
+      }
+    });
     let applying = false;
 
     handle(
       'update:apply',
       async (
         _e,
-        payload: { packageUrl: string; password: string; manifest: UpdateManifest },
+        payload: { source?: 'server' | 'github'; packageUrl?: string; password?: string; manifest: UpdateManifest },
       ): Promise<{ ok: boolean; error?: string }> => {
         if (!app.isPackaged) {
           return { ok: false, error: 'Автообновление работает только в собранном Spoke.exe' };
@@ -655,16 +688,21 @@ if (!gotLock) {
         }
         applying = true;
         try {
-          const endpoint = new URL(payload.packageUrl);
-          if (endpoint.protocol !== 'https:' || !trustEndpoint.trusted(endpoint) ||
-              endpoint.pathname !== '/api/update/package' || endpoint.search || endpoint.username || endpoint.password) {
-            throw new Error('Неверный адрес обновления.');
+          let res: Response;
+          if (payload.source === 'github') {
+            res = await fetchGithubAsset(net.fetch, GITHUB_PACKAGE_URL, 90000, `Spoke/${buildInfo().version}`);
+          } else {
+            const endpoint = new URL(payload.packageUrl || '');
+            if (endpoint.protocol !== 'https:' || !trustEndpoint.trusted(endpoint) ||
+                endpoint.pathname !== '/api/update/package' || endpoint.search || endpoint.username || endpoint.password) {
+              throw new Error('Неверный адрес обновления.');
+            }
+            res = await net.fetch(endpoint.href, {
+              headers: { 'X-VC-Password': payload.password || '' },
+              redirect: 'error',
+              signal: AbortSignal.timeout(60000),
+            });
           }
-          const res = await net.fetch(endpoint.href, {
-            headers: { 'X-VC-Password': payload.password },
-            redirect: 'error',
-            signal: AbortSignal.timeout(60000),
-          });
           const buf = await readPatch(res, payload.manifest);
           await hosting.stopForUpdate();
           const stamp = crypto.randomUUID();
