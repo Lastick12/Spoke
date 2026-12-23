@@ -45,10 +45,11 @@ import {Members,badgeColor,roleColorStyle,RoomAccess} from './components/Roles';
 import {Dialog} from './components/Dialog';
 import {DevicePicker} from './components/DevicePicker';
 import {FloatingMenu} from './components/FloatingMenu';
-import {AssetImage, Avatar, ProfileBanner} from './components/Avatar';
+import { Avatar } from './components/Avatar';
 import {Folder, Pencil, SlidersHorizontal, AudioLines,Users,UserRoundPlus,ChevronDown} from 'lucide-react';
 import { QuickSearch } from './components/QuickSearch';
 import { SignalScene } from './components/SignalScene';
+import { matchesEntry, ServerRail, useServerLibrary } from './components/ServerRail';
 import { Management, Actions, canModerate } from './components/Management';
 import { SettingsModal } from './components/SettingsModal';
 import { StreamViewer } from './components/StreamViewer';
@@ -61,13 +62,15 @@ import { collectPeerStats, hasActiveMedia, setTransportMode } from './network/tr
 import { asWebSocket, fallbackServers, getRelay, login, post, savedLogin, ServerError, type Login } from './network/endpoints';
 import { rtcOptions } from './network/checkVoice';
 import { retryDelay, routeLabel, routesFor, shouldRetryVoice } from './network/policy';
-import { useLobby } from './network/useLobby';
+import { createLobby, useLobby, useProfileSync, type Lobby } from './network/useLobby';
+import { fieldsFor, profileKey } from './profiles';
+import { belongsTo, railKeys, sameServer, savedKey, type ServerEntry } from './servers';
 import { appearanceForBrightness } from './appearance';
 import {
   buildInviteString,
   DEFAULT_SETTINGS,
   loadUserSettings,
-  normalizeServerUrl,
+  parseInviteString,
   pickAvatarColorForIdentity,
   saveUserSettings,
 } from './settings';
@@ -75,7 +78,7 @@ import type {
   NetDiagnostics,
   ParticipantPresence,
   RoomInfo,
-  ServerSession,
+  HostStatus,
   UpdateManifest,
   UserSettings,
 } from './types';
@@ -89,20 +92,40 @@ interface AvailableStream {
   localVideoTrack?: LocalVideoTrack;
 }
 
-function initialsOf(name: string): string {
-  const clean = name.trim();
-  if (!clean) return '?';
-  const parts = clean.split(/\s+/);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return clean.slice(0, 2).toUpperCase();
-}
-
 export const App: React.FC = () => {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const settingsRef = useRef<UserSettings>(DEFAULT_SETTINGS);
 
-  const [session, setSession] = useState<ServerSession | null>(null);
+  const [view, setView] = useState<Lobby | null>(null);
+  const [call, setCall] = useState<Lobby | null>(null);
+  const callRef = useRef<Lobby | null>(null);
+  const session = view?.login.session ?? null;
+  const audioSession = call?.login.session ?? session;
+  const here = !!call && call === view;
+  const lobby = useLobby(view);
+  const background = useLobby(call && !here ? call : null);
+  const audioLobby = call && !here ? background : lobby;
+  const { rooms, onlineCount, connected: lobbyConnected, problem: lobbyProblem, offlineAt, users,
+    badges, ownerStyle, serverName: liveName, serverIcon } = lobby;
+  const { limits, move, restart, connected: audioConnected, problem: audioProblem } = audioLobby;
+  const visibleProfile = fieldsFor(settings, session ? profileKey(session) : undefined);
+  const audioProfile = fieldsFor(settings, audioSession ? profileKey(audioSession) : undefined);
+  const limitsRef = useRef(limits);
+  limitsRef.current = limits;
+  const assignCall = useCallback((target: Lobby | null) => {
+    callRef.current = target;
+    limitsRef.current = target?.snapshot().limits ?? { mic: false, screen: false };
+    setCall(target);
+  }, []);
+  useProfileSync(view, call, settings);
+  useEffect(() => {
+    const urls = new Set([session?.baseUrl, audioSession?.baseUrl]);
+    void window.vcAPI?.retainEndpoints([...urls].filter((url): url is string => !!url));
+  }, [session, audioSession]);
+  useEffect(() => { setDoNotDisturb(audioProfile.profileStatus === 'dnd'); }, [audioProfile.profileStatus]);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubAddOpen, setHubAddOpen] = useState(false);
   const [networkTab, setNetworkTab] = useState(false);
   const [notice, setNotice] = useState('');
   const [joinStep, setJoinStep] = useState('');
@@ -112,8 +135,6 @@ export const App: React.FC = () => {
   const preferTcpRef = useRef(false);
   const backupStarted = useRef(false);
   const lastSwitchRef = useRef(0);
-  const [rooms, setRooms] = useState<RoomInfo[]>([]);
-  const [onlineCount, setOnlineCount] = useState(0);
 
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
@@ -155,7 +176,6 @@ export const App: React.FC = () => {
   const [membersOpen,showMembers]=useState(()=>localStorage.getItem('members')!=='hide');
   const [dragging,setDragging]=useState<{kind:'room';id:string}|{kind:'category';name:string}|ParticipantPresence|null>(null);
   const [management, setManagement] = useState<{tab?:number;room?:string;remove?:RoomInfo; ban?: ParticipantPresence } | null>(null);
-  const limitsRef = useRef({ mic: false, screen: false });
   const [inviteCopied, setInviteCopied] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string; tone: 'info' | 'success' | 'error' }[]>([]);
   const toastSeqRef = useRef(0);
@@ -195,7 +215,6 @@ export const App: React.FC = () => {
     connectionState: 'disconnected',
   });
 
-  const wsRef = useRef<WebSocket | null>(null);
   const lkRoomRef = useRef<Room | null>(null);
   const micPipelineRef = useRef<MicPipeline>(new MicPipeline());
   const nativeLoopbackRef = useRef<NativeLoopbackAudio>(new NativeLoopbackAudio());
@@ -269,7 +288,6 @@ export const App: React.FC = () => {
       if (patch.soundEffects !== undefined) {
         setSoundsEnabled(patch.soundEffects);
       }
-      if (patch.profileStatus !== undefined) setDoNotDisturb(patch.profileStatus === 'dnd');
       if (patch.notificationSounds !== undefined) setCustomSounds(patch.notificationSounds);
       if (patch.outputDeviceId !== undefined) {
         void remoteAudioRef.current.setOutputDevice(patch.outputDeviceId);
@@ -308,13 +326,15 @@ export const App: React.FC = () => {
         speaking: boolean;
       }>,
     ) => {
-      const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const owner = callRef.current;
+      const ws = owner?.socket;
+      if (!owner || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const profile = fieldsFor(settingsRef.current, profileKey(owner.login.session));
       ws.send(
         JSON.stringify({
           type: 'presence',
-          name: settingsRef.current.displayName,
-          avatarColor: settingsRef.current.avatarColor,
+          name: profile.displayName,
+          avatarColor: profile.avatarColor,
           roomId: overrides?.roomId !== undefined ? overrides.roomId : activeRoomIdRef.current,
           muted: overrides?.muted !== undefined ? overrides.muted : mutedRef.current,
           deafened: overrides?.deafened !== undefined ? overrides.deafened : deafenedRef.current,
@@ -385,11 +405,11 @@ export const App: React.FC = () => {
     }
   }, [session, availableUpdate]);
 
-  // Sync displayName and avatarColor changes live to coordinator WS
-  useEffect(() => {
-    if (!session) return;
-    sendPresence();
-  }, [settings.displayName, settings.avatarColor, session, sendPresence]);
+  const announce = useCallback((ws: WebSocket, login: Login) => {
+    if (callRef.current?.login === login) return sendPresence();
+    const profile = fieldsFor(settingsRef.current, profileKey(login.session));
+    ws.send(JSON.stringify({ type: 'presence', name: profile.displayName, avatarColor: profile.avatarColor }));
+  }, [sendPresence]);
 
   // Close participant context menu on outside click or Escape
   useEffect(() => {
@@ -475,15 +495,6 @@ export const App: React.FC = () => {
     };
   }, [toggleMute, toggleDeafen]);
 
-  const { connected: lobbyConnected, problem: lobbyProblem, offlineAt, limits, restart, users,badges,move,ownerStyle, serverName: liveName, serverIcon } =
-    useLobby(session, wsRef, sendPresence, settings.identity, settingsRef, setRooms, setOnlineCount);
-  useEffect(() => {
-    const status=users.find(p=>p.identity===settings.identity)?.status;
-    if(status&&status!==settings.profileStatus)updateSettings({profileStatus:status});
-  },[users,settings.identity,settings.profileStatus,updateSettings]);
-
-  limitsRef.current = limits;
-
   // Rebuild available streams list from current LiveKit room
   const refreshAvailableStreams = useCallback((room: Room | null) => {
     if (!room) {
@@ -495,7 +506,7 @@ export const App: React.FC = () => {
     if (publishedShareVideoRef.current) {
       list.push({
         identity: settingsRef.current.identity,
-        name: settingsRef.current.displayName,
+        name: fieldsFor(settingsRef.current, callRef.current ? profileKey(callRef.current.login.session) : undefined).displayName,
         isLocal: true,
         localVideoTrack: publishedShareVideoRef.current,
       });
@@ -645,16 +656,22 @@ export const App: React.FC = () => {
         connectionState: 'disconnected',
       });
       sendPresence({ roomId: null, streaming: false, speaking: false });
+      if (!keepDesiredRoom) assignCall(null);
       if (!silent) playCue('leave');
     },
-    [stopScreenShare, sendPresence],
+    [stopScreenShare, sendPresence, assignCall],
   );
 
-  // Start / restart processed mic pipeline and publish into active LiveKit room
   useEffect(() => {
-    if (lobbyProblem) {setManagement(null);openProfile(undefined);setSelfPopoverOpen(false);void leaveVoiceRoom(true);}
-  }, [lobbyProblem, leaveVoiceRoom]);
+    if (lobbyProblem) { setManagement(null); openProfile(undefined); setSelfPopoverOpen(false); }
+  }, [lobbyProblem]);
+  useEffect(() => {
+    if (!call || !audioProblem) return;
+    if (!here) setNotice(call.login.session.serverName + ' · ' + audioProblem);
+    void leaveVoiceRoom(true);
+  }, [call, audioProblem, leaveVoiceRoom]);
 
+  // Start / restart processed mic pipeline and publish into active LiveKit room
   const publishProcessedMic = useCallback(
     async (room: Room) => {
       const cfg = settingsRef.current;
@@ -986,15 +1003,22 @@ export const App: React.FC = () => {
 
   const joinVoiceRoom = useCallback(
     async (roomId: string, forceRejoin = false) => {
-      if (!session || attemptRef.current || (!forceRejoin && activeRoomIdRef.current === roomId &&
-          lkRoomRef.current?.state === ConnectionState.Connected)) return;
+      const target = forceRejoin ? callRef.current || view : view;
+      if (!target || attemptRef.current || !target.snapshot().connected) return;
+      const session = target.login.session;
+      const crossServer = !!callRef.current && callRef.current !== target;
+      if (!forceRejoin && !crossServer && activeRoomIdRef.current === roomId &&
+          lkRoomRef.current?.state === ConnectionState.Connected) return;
       const attempt = new AbortController();
       const { signal } = attempt;
-      // A refused switch must leave the current call and its reconnect target intact.
-      const switchingFrom = !forceRejoin && activeRoomIdRef.current !== roomId &&
-        lkRoomRef.current?.state === ConnectionState.Connected ? activeRoomIdRef.current : null;
+      // Same room IDs are common on different servers. Keep the current lobby,
+      // microphone and retry target until the destination grants access.
+      const switchingFrom = !forceRejoin && (crossServer ||
+        (activeRoomIdRef.current !== roomId && lkRoomRef.current?.state === ConnectionState.Connected));
+      let committed = !switchingFrom;
+      if (committed) assignCall(target);
       attemptRef.current = attempt;
-      if (!forceRejoin) {
+      if (!forceRejoin && !switchingFrom) {
         preferTcpRef.current = false;
         setFailedAttempts(0);
         setFailedAt(null);
@@ -1012,7 +1036,7 @@ export const App: React.FC = () => {
         setJoinStep('Запрашиваю доступ в комнату');
         const data = await post(session.baseUrl, '/api/token', {
           ticket:session.ticket,password: session.password, encryptedMedia: !!session.mediaKey, roomId,
-          identity: settingsRef.current.identity, displayName: settingsRef.current.displayName,
+          identity: settingsRef.current.identity, displayName: fieldsFor(settingsRef.current, profileKey(session)).displayName,
         }, signal);
         signal.throwIfAborted();
         const modern = session.protocolVersion >= 2;
@@ -1023,9 +1047,17 @@ export const App: React.FC = () => {
           throw new ServerError(400, 'Голосовой сервер не совпадает с адресом подключения.');
         }
         if (switchingFrom) {
+          if (!target.snapshot().connected || target.socket?.readyState !== WebSocket.OPEN) {
+            throw new ServerError(403, 'Сервер отключился.');
+          }
           desiredRoomIdRef.current = roomId;
           await leaveVoiceRoom(true, true);
           signal.throwIfAborted();
+          committed = true;
+          assignCall(target);
+          preferTcpRef.current = false;
+          setFailedAt(null);
+          setFailedAttempts(0);
           setVoiceConnState('connecting');
         }
         const { transportMode } = settingsRef.current;
@@ -1065,6 +1097,10 @@ export const App: React.FC = () => {
           if (room.state === ConnectionState.Disconnected) throw new Error('Голосовой сервер отключился.');
           activeRoomIdRef.current = roomId;
           setActiveRoomId(roomId);
+          if (crossServer && !forceRejoin) {
+            updateSettings({ serverAddress: session.savedAddress, lan: session.lan, mediaKey: session.mediaKey,
+              password: session.password, fingerprint: session.fingerprint });
+          }
           setVoiceConnState(room.state === ConnectionState.Connected ? 'connected' : 'reconnecting');
           setFailedAt(null);
           setFailedAttempts(0);
@@ -1075,7 +1111,7 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (signal.aborted) return;
-        if (switchingFrom && desiredRoomIdRef.current === switchingFrom && lkRoomRef.current) {
+        if (!committed) {
           setJoinStep('');
           setVoiceError(err instanceof ServerError ? err.message : 'Не удалось перейти в другую комнату.');
           return;
@@ -1085,6 +1121,7 @@ export const App: React.FC = () => {
         setJoinStep('');
         if (err instanceof ServerError && err.terminal) {
           desiredRoomIdRef.current = null;
+          assignCall(null);
           setVoiceError(err.message);
           setVoiceConnState('disconnected');
           setFailedAt(null);
@@ -1103,12 +1140,12 @@ export const App: React.FC = () => {
         }
       }
     },
-    [session, leaveVoiceRoom, publishProcessedMic, refreshAvailableStreams, sendPresence, trackRoom],
+    [view, assignCall, updateSettings, leaveVoiceRoom, publishProcessedMic, refreshAvailableStreams, sendPresence, trackRoom],
   );
 
   // LiveKit owns Reconnecting and SignalReconnecting. Retry only after it has given up.
   useEffect(() => {
-    if (!session || !lobbyConnected || lobbyProblem || !desiredRoomIdRef.current || joiningRoomId) return;
+    if (!audioSession || !audioConnected || audioProblem || !desiredRoomIdRef.current || joiningRoomId) return;
     if (!shouldRetryVoice(lkRoomRef.current?.state, !!attemptRef.current, manualLeaveRef.current)) return;
     const timer = window.setTimeout(() => {
       const room = desiredRoomIdRef.current;
@@ -1117,26 +1154,29 @@ export const App: React.FC = () => {
       }
     }, retryDelay(failedAttempts));
     return () => clearTimeout(timer);
-  }, [session, lobbyConnected, lobbyProblem, voiceConnState, joiningRoomId, joinVoiceRoom, failedAttempts]);
+  }, [audioSession, audioConnected, audioProblem, voiceConnState, joiningRoomId, joinVoiceRoom, failedAttempts]);
 
-  const moved=useRef<typeof move>(null);
-  useEffect(()=>{
-    if(!session||!lobbyConnected)return;
-    if(move&&move!==moved.current){
-      moved.current=move;
-      if(move.room)void joinVoiceRoom(move.room,true);else void leaveVoiceRoom();
-    }else if(session.room){
-      const id=session.room;session.room=undefined;
-      void joinVoiceRoom(id);
-    }
-  },[session,move,lobbyConnected,joinVoiceRoom,leaveVoiceRoom]);
-  const lastRestart = useRef(0);
+  const moved = useRef<typeof move>(null);
   useEffect(() => {
-    if (lastRestart.current === restart) return;
-    lastRestart.current = restart;
+    if (!call || !audioConnected || !move || move === moved.current) return;
+    moved.current = move;
+    if (move.room) void joinVoiceRoom(move.room, true);
+    else void leaveVoiceRoom();
+  }, [call, move, audioConnected, joinVoiceRoom, leaveVoiceRoom]);
+  useEffect(() => {
+    if (!session?.room || !lobbyConnected) return;
+    const id = session.room;
+    session.room = undefined;
+    if (!call) void joinVoiceRoom(id);
+  }, [session, lobbyConnected, call, joinVoiceRoom]);
+  const lastRestart = useRef({ call, restart });
+  useEffect(() => {
+    const previous = lastRestart.current;
+    lastRestart.current = { call, restart };
+    if (!call || call !== previous.call || previous.restart === restart) return;
     const id = desiredRoomIdRef.current;
-    if (id && !manualLeaveRef.current && !lobbyProblem) void joinVoiceRoom(id, true);
-  }, [restart, joinVoiceRoom, lobbyProblem]);
+    if (id && !manualLeaveRef.current && !audioProblem) void joinVoiceRoom(id, true);
+  }, [call, restart, joinVoiceRoom, audioProblem]);
 
   const previouslyBlocked = useRef(false);
   useEffect(() => {
@@ -1457,7 +1497,7 @@ export const App: React.FC = () => {
         // Never interrupt a screen share or a spectator. Limit automatic changes to once per call.
         if (s.audioLossPct !== null && s.audioLossPct >= 8 && udpHighLossStreakRef.current >= 4 &&
             !streamingRef.current && watchedIdsRef.current.size === 0 && !preferTcpRef.current &&
-            !attemptRef.current && lobbyConnected && Date.now() - lastSwitchRef.current > 60_000) {
+            !attemptRef.current && audioConnected && Date.now() - lastSwitchRef.current > 60_000) {
           lastSwitchRef.current = Date.now();
           preferTcpRef.current = true;
           setNotice(settingsRef.current.devMode ? 'Потери голоса. Пробую TCP.' : 'Звук прерывается. Пробую другой способ связи.');
@@ -1471,7 +1511,7 @@ export const App: React.FC = () => {
       }
     }, 2000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [activeRoomId, voiceConnState, lobbyConnected, joinVoiceRoom]);
+  }, [activeRoomId, voiceConnState, audioConnected, joinVoiceRoom]);
 
   // Auto-reconnect current voice room seamlessly when user toggles UDP <-> TCP
   useEffect(() => {
@@ -1480,15 +1520,15 @@ export const App: React.FC = () => {
     prevTransportRef.current = settings.transportMode;
     preferTcpRef.current = false;
     const curRoom = activeRoomIdRef.current;
-    if (curRoom && session) {
+    if (curRoom && audioSession) {
       void joinVoiceRoom(curRoom, true);
     }
-  }, [settingsLoaded, settings.transportMode, session, joinVoiceRoom]);
+  }, [settingsLoaded, settings.transportMode, audioSession, joinVoiceRoom]);
 
   // Keep Electron System Tray icon, tooltip, and checkboxes in sync
   useEffect(() => {
     if (!settingsLoaded || !window.vcAPI) return;
-    const roomObj = rooms.find((r) => r.id === activeRoomId);
+    const roomObj = audioLobby.rooms.find((r) => r.id === activeRoomId);
     void window.vcAPI.updateTrayState({
       inVoice: Boolean(activeRoomId),
       roomName: roomObj?.name || null,
@@ -1496,7 +1536,7 @@ export const App: React.FC = () => {
       deafened,
       minimizeToTray: settings.minimizeToTray,
     });
-  }, [settingsLoaded, activeRoomId, rooms, muted, deafened, settings.minimizeToTray]);
+  }, [settingsLoaded, activeRoomId, audioLobby.rooms, muted, deafened, settings.minimizeToTray]);
 
   const changeVolume = (kind: 'voice' | 'stream', identity: string, value: number | 'toggle') => {
     const field = kind === 'voice' ? 'userVolumes' : 'streamVolumes';
@@ -1525,56 +1565,144 @@ export const App: React.FC = () => {
   };
 
   const switchRef = useRef<AbortController | null>(null);
-  const enterServer = useCallback((data: Login, preferences: Partial<UserSettings>, backup: boolean) => {
-    const { session: next, rooms: list } = data;
-    const target = backup ? desiredRoomIdRef.current : null;
-    backupStarted.current = false;
-    setFailedAttempts(0);
-    setFailedAt(null);
-    setVoiceError(null);
-    setOnlineCount(0);
+  const navigation = useRef<AbortController>();
+  const [launching, setLaunching] = useState('');
+  const [pendingServer, setPendingServer] = useState('');
+  const [navigationError, setNavigationError] = useState('');
+  const cancelNavigation = useCallback(() => {
+    navigation.current?.abort();
+    navigation.current = undefined;
+    setLaunching('');
+    setPendingServer('');
+    setNavigationError('');
+  }, []);
+  const focusLobby = useCallback((target: Lobby | null) => {
+    cancelNavigation();
+    setHubOpen(!target);
+    setHubAddOpen(false);
     setShowSettingsModal(false);
     setContextMenu(null);
-    setRooms(list);
     setRoomsCollapsed(false);
-    editRoom(null);askDelete(null);search('');setRoomMenu(null);
-    setSession(next);
+    setManagement(null);
+    setSelfPopoverOpen(false);
+    setAddingRoom(false);
+    setNewRoomName('');
+    openProfile(undefined);
+    editRoom(null); askDelete(null); search(''); setRoomMenu(null); showMenu(false);
+    setNotice('');
+    setView(target);
+  }, [cancelNavigation]);
+
+  const enterServer = useCallback((data: Login, preferences: Partial<UserSettings>, backup: boolean) => {
+    const { session: next, rooms: list } = data;
+    const current = settingsRef.current;
+    const existing = current.savedServers.find(s => sameServer(s, next));
+    data.hostId ??= existing?.hostId;
+    next.hostId = data.hostId;
+    const target = backup ? desiredRoomIdRef.current : null;
+    const previous = callRef.current;
+    const keepCall = previous && !backup && sameServer(previous.login.session, next);
+    const opened = keepCall ? previous : createLobby(data, settingsRef, announce, setNotice);
+    if (!previous || backup) {
+      backupStarted.current = false;
+      setFailedAttempts(0);
+      setFailedAt(null);
+      setVoiceError(null);
+    }
+    focusLobby(opened);
     if (backup) {
       mutedRef.current = true;
       setMuted(true);
       micPipelineRef.current.updateControls({ muted: true });
       const room = target && list.some(r => r.id === target) ? target : null;
       desiredRoomIdRef.current = room;
+      assignCall(room ? opened : null);
       manualLeaveRef.current = !room;
       setNotice(`Резервный сервер «${next.serverName}». Микрофон выключен.${room ? '' : ' Выберите комнату.'}`);
       updateSettings(preferences);
     } else {
-      setNotice('');
+      const savedServers = savedLogin(data, current.savedServers);
+      // Browsing another server should not rewrite a large encrypted profile
+      // or reconfigure transport and screen sharing for the ongoing call.
+      if (previous && savedServers === current.savedServers) return;
+      const saved = savedServers.find(s => sameServer(s, next))!;
+      const railOrder = railKeys(current);
+      const key = savedKey(saved);
+      const order = existing ? railOrder.map(k => k === savedKey(existing) ? key : k) : [...railOrder, key];
       updateSettings({
-        ...preferences,
-        serverAddress: next.savedAddress, lan: next.lan, mediaKey: next.mediaKey, password: next.password, fingerprint: next.fingerprint,
-        savedServers: savedLogin(data, settingsRef.current.savedServers),
+        ...(!previous ? {
+          ...preferences, serverAddress: next.savedAddress, lan: next.lan, mediaKey: next.mediaKey,
+          password: next.password, fingerprint: next.fingerprint,
+        } : {}),
+        savedServers, railOrder: [...new Set(order)],
       });
     }
-  }, [updateSettings]);
+  }, [updateSettings, focusLobby, announce, assignCall]);
 
   const handleDisconnectServer = async () => {
-    switchRef.current?.abort();
     setAllowAutoConnectNow(false);
-    setManagement(null);
-    editRoom(null);askDelete(null);setRoomMenu(null);showMenu(false);
-    setSession(null);
-    setNotice('');
-    setRooms([]);
-    await leaveVoiceRoom(true);
+    const keep = callRef.current && callRef.current !== view ? callRef.current : null;
+    if (!keep) {
+      switchRef.current?.abort();
+      await leaveVoiceRoom(true);
+    }
+    focusLobby(keep);
+    setHubOpen(true);
   };
 
-  const backups = useMemo(() => fallbackServers(settings.savedServers, session?.savedAddress || ''),
-    [settings.savedServers, session]);
-  const outage = offlineAt ?? failedAt;
+  const hostStopped = (host: HostStatus) => {
+    if (session && belongsTo(session, host)) void handleDisconnectServer();
+    else if (call && belongsTo(call.login.session, host)) void leaveVoiceRoom(true);
+  };
+
+  const openEntry = (entry: ServerEntry) => {
+    cancelNavigation();
+    if (call && matchesEntry(entry, call.login.session)) return focusLobby(call);
+    if (view && !lobbyProblem && matchesEntry(entry, session)) return focusLobby(view);
+    const { host, saved } = entry;
+    if (host && host.phase !== 'running') {
+      if (host.phase === 'idle' || host.phase === 'error') {
+        setPendingServer(entry.key);
+        setLaunching(entry.key);
+        void library.start(host).then(started => { if (!started) cancelNavigation(); });
+      }
+      return;
+    }
+    const invite = host && parseInviteString(host.ownerInvite || host.invite || '');
+    const access = host && invite ? { ...invite, hostId: host.id } : saved;
+    if (!access) return;
+    const request = new AbortController();
+    navigation.current = request;
+    setPendingServer(entry.key);
+    void login(access, request.signal).then(result => {
+      if (!request.signal.aborted) enterServer(result, {}, false);
+    }).catch(error => {
+      if (request.signal.aborted) return;
+      setPendingServer('');
+      const message = error instanceof ServerError ? error.message : 'Не удалось подключиться к серверу «' + entry.name + '».';
+      setNavigationError(message);
+      setNotice(message);
+    });
+  };
+  const library = useServerLibrary(settings, updateSettings, hostStopped, openEntry);
+  useEffect(() => {
+    if (!launching) return;
+    const entry = library.entries.get(launching);
+    if (entry?.host?.phase === 'running') openEntry(entry);
+    if (!entry || entry.host?.phase === 'stopping') cancelNavigation();
+    if (entry?.host?.phase === 'error') {
+      cancelNavigation();
+      const error = entry.host.message || 'Не удалось запустить сервер.';
+      setNavigationError(error);
+      setNotice(error);
+    }
+  }, [launching, library.entries]);
+  const backups = useMemo(() => fallbackServers(settings.savedServers, audioSession?.savedAddress || ''),
+    [settings.savedServers, audioSession]);
+  const outage = audioLobby.offlineAt ?? failedAt;
   // Stay on the current host as long as media still works. Never try an unmarked server.
   useEffect(() => {
-    if (!session || lobbyProblem || !outage || !backups.length) return;
+    if (!audioSession || audioProblem || !outage || !backups.length) return;
     const abort = new AbortController();
     switchRef.current = abort;
     const { signal } = abort;
@@ -1607,7 +1735,7 @@ export const App: React.FC = () => {
     };
     timer = window.setTimeout(tryBackup, Math.max(1000, outage + 20_000 - Date.now()));
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [session, lobbyProblem, outage, backups, enterServer, leaveVoiceRoom]);
+  }, [audioSession, audioProblem, outage, backups, enterServer, leaveVoiceRoom]);
 
   const handleCopyInvite = useCallback((room?:string) => {
     if (!session) return;
@@ -1626,7 +1754,10 @@ export const App: React.FC = () => {
     });
   }, [session, pushToast]);
 
-  const currentRoom = useMemo(() => rooms.find((r) => r.id === activeRoomId) || null, [rooms, activeRoomId]);
+  const visibleRoomId = here ? activeRoomId : null;
+  const currentRoom = rooms.find(r => r.id === visibleRoomId);
+  const voiceRoom = audioLobby.rooms.find(r => r.id === activeRoomId);
+  const voiceServerName = audioLobby.serverName || audioSession?.serverName;
   const watchedStreamsList = useMemo(
     () =>
       watchedIdentities
@@ -1647,24 +1778,54 @@ export const App: React.FC = () => {
     return <div className="connect-shell">Загрузка...</div>;
   }
 
-  if (!session) {
-    return (
+  const inHub = !session || hubOpen;
+  const openHub = (adding: boolean) => {
+    cancelNavigation();
+    if (call) setView(call);
+    setHubAddOpen(adding);
+    setHubOpen(true);
+    setSelfPopoverOpen(false);
+    setContextMenu(null);
+    setRoomMenu(null);
+    openProfile(undefined);
+  };
+  const backdrop = settings.backgroundImage && <div className="app-custom-background"
+    style={{ backgroundImage: 'url("' + settings.backgroundImage + '")', filter: 'blur(' + settings.backgroundBlur + 'px)' }}/>;
+  const rail = <ServerRail key="rail" library={library} active={session} hub={inHub} voice={activeRoomId ? audioSession : null}
+    icon={serverIcon} openHub={openHub} select={openEntry} pending={pendingServer}/>;
+  if (!session || hubOpen) {
+    return <div className={`connect-shell hub-shell ${settings.backgroundImage ? 'has-background' : ''}`}>
+      {backdrop}
+      {rail}
+      {settings.backgroundImage && <div className="hub-background-overlay"/>}
       <ConnectScreen
-        settings={settings}
-        allowAutoConnectNow={allowAutoConnectNow}
-        onSavedChange={savedServers => {
-          const retained = savedServers.some(s => normalizeServerUrl(s.address) === normalizeServerUrl(settings.serverAddress));
-          updateSettings(retained ? { savedServers } : { savedServers, serverAddress: '', password: '', fingerprint: undefined, lan: undefined, mediaKey: undefined });
-        }}
+        settings={settings} library={library} navigationError={navigationError}
+        allowAutoConnectNow={!session && allowAutoConnectNow}
+        onSavedChange={savedServers => updateSettings({ savedServers })}
         onPreferences={updateSettings}
         onConnected={enterServer}
+        activeSession={audioSession}
+        activeCall={audioSession ? {
+          roomName: voiceRoom?.name || activeRoomId,
+          connectionLabel: activeRoomId ? voiceConnState === 'connected' ? 'Голос подключён' : 'Восстановление…' : 'На связи',
+          muted, deafened,
+          onStopStream: isStreaming ? () => void stopScreenShare() : undefined,
+          onToggleMute: toggleMute,
+          onToggleDeafen: toggleDeafen,
+          onLeaveVoice: () => void leaveVoiceRoom(),
+        } : undefined}
+        initialAddOpen={hubAddOpen}
+        onAddOpened={() => setHubAddOpen(false)}
+        onReturnToServer={() => focusLobby(call || view)}
       />
-    );
+      {library.dialogs}
+    </div>;
   }
 
   const self=users.find(p=>p.identity===settings.identity);
-  const selfView:ParticipantPresence=self||{identity:settings.identity,name:settings.displayName,roomId:activeRoomId,
-    muted,deafened,streaming:isStreaming,speaking:localSpeaking,avatarColor:settings.avatarColor,status:settings.profileStatus};
+  const selfView:ParticipantPresence=self||{identity:settings.identity,name:visibleProfile.displayName,roomId:visibleRoomId,
+    muted,deafened,streaming:here && isStreaming,speaking:here && localSpeaking,
+    avatarColor:visibleProfile.avatarColor,status:visibleProfile.profileStatus};
   const rank=self?.rank??999;
   const can=(k:string)=>rank===-1||badges.some(b=>self?.badges?.includes(b.id)&&(b.rights.includes(k)||b.rights.includes('admin')));
   const mayManage=can('rooms');
@@ -1740,7 +1901,7 @@ export const App: React.FC = () => {
 
   const avatarColorFor = (p: { identity: string; avatarColor?: string | null }) =>
     p.identity === settings.identity
-      ? settings.avatarColor
+      ? visibleProfile.avatarColor
       : p.avatarColor || pickAvatarColorForIdentity(p.identity);
 
   const openParticipantMenu = (e: React.MouseEvent, p: ParticipantPresence) => {
@@ -1751,6 +1912,10 @@ export const App: React.FC = () => {
     setContextMenu({ x: e.clientX, y: e.clientY, participant: p });
   };
 
+  const openShare = () => {
+    if (!here && call) focusLobby(call);
+    setShowShareModal(true);
+  };
   const dock=(
         <footer className="call-dock" aria-label="Управление голосом">
           {activeRoomId && (
@@ -1762,17 +1927,17 @@ export const App: React.FC = () => {
                     <span>{voiceConnState === 'connected' ? 'Голос подключён' :
                       voiceConnState === 'reconnecting' ? 'Восстановление…' : 'Подключение…'}</span>
                   </div>
-                  <div className="voice-status-room">
-                    {currentRoom?.name || activeRoomId} / {liveName || session.serverName}
-                  </div>
+                  <button type="button" className="voice-status-room" title={`Перейти к звонку · ${voiceRoom?.name || activeRoomId} / ${voiceServerName}`} onClick={() => focusLobby(call)}>
+                    {voiceRoom?.name || activeRoomId} / {voiceServerName}
+                  </button>
                 </div>
                 <button type="button" title="Открыть диагностику связи"
-              className={`connection-summary ${lobbyProblem ? 'bad' : !lobbyConnected || joiningRoomId || failedAttempts ||
+              className={`connection-summary ${audioProblem ? 'bad' : !audioConnected || joiningRoomId || failedAttempts ||
                 (activeRoomId && voiceConnState !== 'connected') || udpLossWarning !== null ||
                 (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250 ? 'unstable' : ''}`}
               onClick={() => { setNetworkTab(true); setShowSettingsModal(true); }}>
               {activeRoomId ? <AudioLines size={17} /> : session.protocolVersion >= 2 ? <ShieldCheck size={15} /> : <Wifi size={15} />}
-              {lobbyProblem ? 'Нет связи' : joiningRoomId ? 'Подключение' : !lobbyConnected || failedAttempts > 0 ||
+              {audioProblem ? 'Нет связи' : joiningRoomId ? 'Подключение' : !audioConnected || failedAttempts > 0 ||
                 (activeRoomId && voiceConnState !== 'connected') ? 'Восстановление' :
                 !settings.devMode ? session.protocolVersion < 2 ? 'Без защиты' :
                   udpLossWarning !== null || (netStats.packetLossPct ?? 0) >= 5 || (netStats.rttMs ?? 0) >= 250
@@ -1798,7 +1963,7 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="btn-ghost btn-xs"
-                      disabled={limits.screen} onClick={() => setShowShareModal(true)}
+                      disabled={limits.screen} onClick={openShare}
                       title="Сменить окно или качество без закрытия у зрителей"
                     >
                       <RefreshCw size={13} /> Сменить
@@ -1812,7 +1977,7 @@ export const App: React.FC = () => {
                     <MonitorUp size={14} /> Разрешить показ
                   </button>
                 ) : (
-                  <button type="button" className="btn-ghost btn-xs" disabled={limits.screen} onClick={() => setShowShareModal(true)}>
+                  <button type="button" className="btn-ghost btn-xs" disabled={limits.screen} onClick={openShare}>
                     <MonitorUp size={14} /> Показать экран
                   </button>
                 )}
@@ -1833,9 +1998,9 @@ export const App: React.FC = () => {
               onClick={() => { setSelfPopoverOpen(v => !v); openProfile(undefined); }}
               title="Открыть свой профиль и статус"
             >
-              <Avatar person={selfView} session={session} speaking={localSpeaking} color={settings.avatarColor} showStatus/>
+              <Avatar person={selfView} session={session} speaking={here && localSpeaking} color={visibleProfile.avatarColor} showStatus/>
               <div className="user-name-wrap">
-                <strong>{settings.displayName}</strong>
+                <strong>{visibleProfile.displayName}</strong>
                 <span>
                   {!settings.devMode ? deafened ? 'Звук выключен' : muted ? 'Микрофон выключен'
                     : settings.inputMode === 'ptt' ? pttPressed ? 'Говорите' : 'Голос по кнопке' : selfView.customStatus || ({online:'В сети',away:'Отошёл',dnd:'Не беспокоить',invisible:'Невидимый'}[selfView.status||'online'])
@@ -1888,20 +2053,9 @@ export const App: React.FC = () => {
     || rooms.find(r => allowed(r, selfView)) || (!session.secureRoles ? rooms[0] : undefined);
   return (
     <div className={`app-shell ${settings.backgroundImage ? 'has-background' : ''}`}>
-      {settings.backgroundImage&&<div className="app-custom-background" style={{backgroundImage:`url("${settings.backgroundImage}")`,filter:`blur(${settings.backgroundBlur}px)`}}/>}
-      {!sidebarCollapsed&&<nav className="servers" aria-label="Серверы">
-        {settings.savedServers.map(s=><button type="button" key={s.id} title={s.label} aria-current={s.address===session.savedAddress}
-          onClick={async()=>{
-            if(s.address===session.savedAddress)return;
-            try{
-              const data=await login(s);
-              await leaveVoiceRoom(true);
-              enterServer(data,{},false);
-            }catch{setNotice('Не удалось подключиться к выбранному серверу.')}
-          }}><AssetImage session={session} token={s.address===session.savedAddress?serverIcon:undefined} className="server-rail-icon" fallback={initialsOf(s.address===session.savedAddress?liveName||session.serverName:s.label)}/></button>)}
-        <div className="rail-divider" />
-        <button className="add-server" title="Перейти к подключению" onClick={()=>void handleDisconnectServer()}><Plus size={22}/></button>
-      </nav>}
+      {backdrop}
+      {rail}
+      {library.dialogs}
       {!sidebarCollapsed && (
       <aside className="sidebar">
         <div className="server-bar">
@@ -1974,7 +2128,7 @@ export const App: React.FC = () => {
 
           {!matchingRooms.length && query && <p className="no-results">Комнаты не найдены</p>}
           {grouped.map(category=>{
-            const list=matchingRooms.filter(r=>(r.category||'')===category && (!folded || r.id === activeRoomId));
+            const list=matchingRooms.filter(r=>(r.category||'')===category && (!folded || r.id === visibleRoomId));
             if(!list.length)return null;
             const key=JSON.stringify([session.savedAddress,category]);
             const hidden=!!category&&!query&&!dragging&&collapsed.includes(key);
@@ -2013,8 +2167,8 @@ export const App: React.FC = () => {
                 const next=collapsed.includes(key)?collapsed.filter(k=>k!==key):[...collapsed,key];
                 fold(next);localStorage.setItem('foldedChannels',JSON.stringify(next));
               }}><ChevronDown size={14}/>{category}<small>{list.length}</small></button>}
-            {list.filter(r=>!hidden||r.id===activeRoomId).map((room) => {
-            const isActive = room.id === activeRoomId;
+            {list.filter(r=>!hidden||r.id===visibleRoomId).map((room) => {
+            const isActive = room.id === visibleRoomId;
             return (
               <div key={room.id} className="room-block">
                 <button
@@ -2022,7 +2176,7 @@ export const App: React.FC = () => {
                   {...roomActions(room)}
                   className={`room-item ${isActive ? 'active' : ''}`}
                   onClick={() => void joinVoiceRoom(room.id)}
-                  disabled={!!joiningRoomId || !!lobbyProblem}
+                  disabled={!!joiningRoomId || !lobbyConnected || !!lobbyProblem}
                 >
                   <div className="room-item-left">
                     {room.allowed?.length ? <LockKeyhole size={17} aria-label="Закрытая комната"/> : <Volume2 size={19} />}
@@ -2037,7 +2191,7 @@ export const App: React.FC = () => {
                   <div className="room-members">
                     {room.participants.map((p) => {
                       const isMe = p.identity === settings.identity;
-                      const speaking = isMe ? localSpeaking : Boolean(remoteSpeakingMap[p.identity] || p.speaking);
+                      const speaking = here ? (isMe ? localSpeaking : Boolean(remoteSpeakingMap[p.identity] || p.speaking)) : p.speaking;
                       return (
                         <div
                           key={p.identity}
@@ -2104,6 +2258,7 @@ export const App: React.FC = () => {
             <HostPanel onStop={async invite => {
               const pin = new URL(invite).searchParams.get('fp');
               if (pin && pin === session.fingerprint) await handleDisconnectServer();
+              else if (pin && pin === audioSession?.fingerprint) await leaveVoiceRoom(true);
             }}/>
             {session.mediaKey&&<span className="secure-call" data-tip="Голос и видео зашифрованы" data-tip-pos="bottom"><ShieldCheck size={18} aria-label="Шифрование медиа включено"/></span>}
             {session.secureRoles&&<button aria-label="Участники" data-tip={membersOpen ? 'Скрыть участников' : 'Показать участников'} data-tip-pos="bottom" aria-pressed={membersOpen} className="icon-btn" onClick={()=>{localStorage.setItem('members',membersOpen?'hide':'show');showMembers(!membersOpen)}}><Users size={18}/></button>}
@@ -2117,8 +2272,8 @@ export const App: React.FC = () => {
             <span>{notice}</span>
             <button className="icon-btn" title="Закрыть" onClick={() => setNotice('')}><X size={15} /></button>
           </div>}
-          {!lobbyProblem && (limits.mic || limits.screen) && <div className="network-notice">
-            Ограничения сервера · {[limits.mic && 'Микрофон', limits.screen && 'Показ экрана'].filter(Boolean).join(', ')}
+          {!lobbyProblem && (lobby.limits.mic || lobby.limits.screen) && <div className="network-notice">
+            Ограничения сервера · {[lobby.limits.mic && 'Микрофон', lobby.limits.screen && 'Показ экрана'].filter(Boolean).join(', ')}
           </div>}
           {lobbyProblem && <div className="error-box">{lobbyProblem}
             <button className="btn-ghost btn-xs" onClick={() => void handleDisconnectServer()}>К входу</button>
@@ -2175,11 +2330,12 @@ export const App: React.FC = () => {
             <button type="button" className="icon-btn" title="Закрыть" onClick={() => setVoiceError(null)}><X size={15}/></button>
           </div>}
 
-          {!activeRoomId ? (
+          {!visibleRoomId ? (
             <div className="empty-stage">
               <SignalScene/>
               <h3>{joiningRoomId || failedAttempts ? 'Подключение к голосу' : liveName || session.serverName}</h3>
               <p>{joiningRoomId || failedAttempts ? 'Можно отменить попытку и выбрать другую комнату.'
+                : call && !here ? 'При входе в комнату звонок на сервере «' + voiceServerName + '» завершится.'
                 : 'Выберите комнату, чтобы начать разговор.'}</p>
               {!joiningRoomId && failedAttempts === 0 && !lobbyProblem && suggestedRoom &&
                 <button type="button" className="btn-primary" onClick={() => void joinVoiceRoom(suggestedRoom.id)}>
@@ -2322,7 +2478,7 @@ export const App: React.FC = () => {
         </div>
         {membersOpen && session.secureRoles && <Members session={session} owner={ownerStyle} users={matchingUsers}
           badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
-        {!sidebarCollapsed && activeRoomId && !watchedStreamsList.length && (
+        {!sidebarCollapsed && visibleRoomId && !watchedStreamsList.length && (
           <div className="call-actions" role="group" aria-label="Действия в звонке">
             <button type="button" aria-pressed={muted} disabled={limits.mic} onClick={toggleMute}
               aria-label={limits.mic ? 'Микрофон запрещён на сервере' : muted ? 'Включить микрофон' : 'Выключить микрофон'}>
@@ -2350,8 +2506,8 @@ export const App: React.FC = () => {
           mode="popover"
           person={selfView}
           isSelf
-          speaking={localSpeaking}
-          avatarColor={settings.avatarColor}
+          speaking={here && localSpeaking}
+          avatarColor={visibleProfile.avatarColor}
           session={session}
           settings={settings}
           ownerStyle={ownerStyle}
@@ -2372,14 +2528,14 @@ export const App: React.FC = () => {
         />
       )}
       {person && (() => {
-        const matchedStream = availableStreams.find(s => s.identity === person.identity);
+        const matchedStream = here && availableStreams.find(s => s.identity === person.identity);
         const isWatching = watchedIdentities.includes(person.identity);
         return (
           <ProfileCard
             mode="modal"
             person={person}
             isSelf={person.identity === settings.identity}
-            speaking={person.identity === settings.identity ? localSpeaking : Boolean(remoteSpeakingMap[person.identity] || person.speaking)}
+            speaking={here ? (person.identity === settings.identity ? localSpeaking : Boolean(remoteSpeakingMap[person.identity] || person.speaking)) : person.speaking}
             avatarColor={avatarColorFor(person)}
             session={session}
             settings={settings}
@@ -2448,7 +2604,7 @@ export const App: React.FC = () => {
       {roomMenu&&<FloatingMenu x={roomMenu.x} y={roomMenu.y} className="context-menu mod-actions room-popup">
         {roomMenu.r&&<>
           <strong>{roomMenu.r.name}</strong>
-          <button onClick={()=>roomMenu.r!.id===activeRoomId?void leaveVoiceRoom():void joinVoiceRoom(roomMenu.r!.id)}><Volume2 size={16}/>{roomMenu.r.id===activeRoomId?'Отключиться':'Подключиться'}</button>
+          <button onClick={()=>roomMenu.r!.id===visibleRoomId?void leaveVoiceRoom():void joinVoiceRoom(roomMenu.r!.id)}><Volume2 size={16}/>{roomMenu.r.id===visibleRoomId?'Отключиться':'Подключиться'}</button>
           <button onClick={()=>handleCopyInvite(roomMenu.r!.id)}><UserRoundPlus size={16}/>Пригласить в комнату</button>
           {mayManage&&<>
             <button onClick={()=>editRoom({room:roomMenu.r!,rename:true})}><Pencil size={16}/>Переименовать</button>
@@ -2463,7 +2619,7 @@ export const App: React.FC = () => {
         const target = users.find(p => p.identity === contextMenu.participant.identity) ?? contextMenu.participant;
         const vol = settings.userVolumes[target.identity] ?? 100;
         const streamVol = settings.streamVolumes[target.identity] ?? 100;
-        const matchedStream = availableStreams.find((s) => s.identity === target.identity);
+        const matchedStream = here && availableStreams.find((s) => s.identity === target.identity);
         const isWatching = watchedIdentities.includes(target.identity);
         return (
           <FloatingMenu
@@ -2550,9 +2706,9 @@ export const App: React.FC = () => {
         serverName={liveName || session.serverName} serverIcon={serverIcon} initialBan={management.ban}
         onClose={() => setManagement(null)} badges={badges} rank={rank} can={can} initialTab={management.tab??3} focusRoom={management.room} remove={management.remove}
         rotated={async (password, mediaKey) => {
-          await leaveVoiceRoom(true);
+          if (here) await leaveVoiceRoom(true);
           const fresh = await login({ address: session.savedAddress, fingerprint: session.fingerprint,
-            lan: session.lan, password, mediaKey });
+            lan: session.lan, hostId: session.hostId, password, mediaKey });
           enterServer(fresh, {}, false);
           setManagement(null);
           setNotice('Приглашения заменены. Отправьте участникам новые ссылки.');
@@ -2571,8 +2727,8 @@ export const App: React.FC = () => {
           settings={settings}
           networkFirst={networkTab}
           session={session}
-          lobbyConnected={lobbyConnected}
-          profile={self}
+          lobbyConnected={audioConnected}
+          voiceSession={audioSession || session}
           backupCount={backups.length}
           micLevel={micLevel}
           activeDenoiser={activeDenoiser}

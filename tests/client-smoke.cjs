@@ -375,12 +375,17 @@ async function run() {
   await capture('04-voice');
   if (process.env.VC_TEST_PERSONALIZATION) {
     const gif='R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-    const image=await js(`(()=>{const c=document.createElement('canvas');c.width=128;c.height=128;const x=c.getContext('2d');x.fillStyle='#5865f2';x.fillRect(0,0,128,128);x.fillStyle='white';x.fillRect(40,40,48,48);return c.toDataURL('image/webp',.8).split(',')[1]})()`);
+    const image=await js(`(()=>{const c=document.createElement('canvas');c.width=256;c.height=256;const x=c.getContext('2d');x.fillStyle='#5865f2';x.fillRect(0,0,256,256);x.fillStyle='white';x.fillRect(64,64,128,128);return c.toDataURL('image/webp',.8).split(',')[1]})()`);
     const banner=await js(`(()=>{const c=document.createElement('canvas');c.width=960;c.height=240;const x=c.getContext('2d');x.fillStyle='#303441';x.fillRect(0,0,960,240);x.fillStyle='#8792b0';x.fillRect(0,150,960,90);return c.toDataURL('image/webp',.8).split(',')[1]})()`);
     const setFile=(selector,base64,name,type)=>js(`(()=>{const input=${title(selector)};const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(base64)}),c=>c.charCodeAt(0))],${JSON.stringify(name)},{type:${JSON.stringify(type)}}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await click('.dock-btns button[aria-label="Настройки"]');
     await click('.settings-nav button:nth-child(5)');
     await until(title('.profile-settings'),'profile settings');
+    await setFile('.profile-settings input[data-kind="avatar"]',image,'avatar.webp','image/webp');
+    await until(title('.avatar-crop-dialog'),'avatar crop dialog');
+    await fill('.avatar-crop-zoom input[type=range]','1.4');
+    await click('[data-crop-confirm]');
+    await until("!document.querySelector('.avatar-crop-dialog') && document.querySelector('.profile-editor-avatar img')?.naturalWidth === 256",'avatar crop and compression');
     await setFile('.profile-settings input[data-kind="avatar"]',gif,'avatar.gif','image/gif');
     await until("document.querySelector('.profile-editor-avatar img')?.src.startsWith('data:image/webp')",'avatar compression');
     await setFile('.profile-settings input[data-kind="banner"]',banner,'banner.webp','image/webp');
@@ -422,6 +427,20 @@ async function run() {
     await fill('.theme-tone-range', '0');
     await click('.modal-header .icon-btn');
     await capture('19a-light-background');
+    const railLayout = selector => js(`[...document.querySelectorAll('${selector}')].map(button => {
+      const {x, y, width, height} = button.getBoundingClientRect();
+      return [x, y, width, height];
+    })`);
+    const roomRail = await railLayout('.servers > button');
+    assert.ok(roomRail.length >= 3 && roomRail.every(([, , w, h]) => w === 44 && h === 44));
+    await click('.server-home');
+    await until(title('.hub-shell.has-background .app-custom-background'), 'hub uses the local background');
+    assert.deepEqual(await railLayout('.hub-logo, .hub-rail > button'), roomRail, 'rail buttons stay in place');
+    assert.ok(await js("document.querySelector('.hub-shell .app-custom-background').style.backgroundImage.includes('data:image/webp')"));
+    assert.ok(await js("!!document.querySelector('.hub-shell .hub-background-overlay')"));
+    await capture('19b-light-hub-background');
+    await click('.hub-call-return');
+    await until(title('.app-shell.has-background'), 'return from customized hub');
     await click('.dock-btns button[aria-label="Настройки"]');
     await click('.settings-nav button:nth-child(6)');
     await click('.background-preview button');

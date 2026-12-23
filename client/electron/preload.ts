@@ -23,6 +23,7 @@ const api = {
   hostStatus: (): Promise<HostStatus[]> => ipcRenderer.invoke('host:status'),
   startHost: (options: HostOptions): Promise<string | undefined> => ipcRenderer.invoke('host:start', options),
   stopHost: (id?: string): Promise<void> => ipcRenderer.invoke('host:stop', id),
+  deleteHost: (id: string): Promise<void> => ipcRenderer.invoke('host:delete', id),
   onHost: (cb: (status: HostStatus[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: HostStatus[]) => cb(state);
     ipcRenderer.on('host:changed', listener);
@@ -30,6 +31,7 @@ const api = {
   },
   trustEndpoint: (base: string, fingerprint?: string, lan?: string): Promise<string> =>
     ipcRenderer.invoke('server:trust', base, fingerprint, lan),
+  retainEndpoints: (urls: string[]): Promise<void> => ipcRenderer.invoke('server:retain', urls),
   loadSettings: (): Promise<Record<string, unknown> | null> => ipcRenderer.invoke('settings:load'),
   saveSettings: (data: Record<string, unknown>): Promise<boolean> => ipcRenderer.invoke('settings:save', data),
   updateHotkeys: (cfg: HotkeyUpdatePayload): Promise<{ ok: boolean; errors: string[] }> =>

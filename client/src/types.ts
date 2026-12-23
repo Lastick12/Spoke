@@ -18,6 +18,7 @@ export interface ServerSession {
   role?: "owner" | "admin" | "guest";
   guestPassword?: string;
   savedAddress: string;
+  hostId?: string;
   inviteAddress: string;
   turn: string | null;
 }
@@ -80,11 +81,29 @@ export interface SavedServer {
   fallback?: boolean;
 }
 
+export interface GlobalProfile {
+  about: string;
+  customStatus: string;
+  avatar?: string;
+  animatedAvatar?: string;
+  banner?: string;
+  bannerType?: 'image/webp' | 'image/gif';
+}
+
+export type ProfileFields = GlobalProfile & {
+  displayName: string;
+  avatarColor: string;
+  profileStatus: PresenceStatus;
+};
+
 export interface UserSettings {
   identity: string;
   displayName: string;
   avatarColor: string;
   profileStatus: PresenceStatus;
+  globalProfile?: GlobalProfile;
+  serverProfiles?: Record<string, Partial<ProfileFields>>;
+  railOrder?: string[];
   themeBrightness: number;
   accentColor: string;
   density: InterfaceDensity;
@@ -174,6 +193,7 @@ export interface HostOptions {
 
 export interface HostStatus {
   id: string;
+  fingerprint?: string;
   phase: 'idle' | 'starting' | 'running' | 'stopping' | 'error';
   name?: string;
   invite?: string;
@@ -196,8 +216,10 @@ export interface VcElectronAPI {
   hostStatus: () => Promise<HostStatus[]>;
   startHost: (options: HostOptions) => Promise<string | undefined>;
   stopHost: (id?: string) => Promise<void>;
+  deleteHost: (id: string) => Promise<void>;
   onHost: (cb: (status: HostStatus[]) => void) => () => void;
   trustEndpoint: (base: string, fingerprint?: string, lan?: string) => Promise<string>;
+  retainEndpoints: (urls: string[]) => Promise<void>;
   loadSettings: () => Promise<Partial<UserSettings> | null>;
   saveSettings: (data: UserSettings) => Promise<boolean>;
   updateHotkeys: (cfg: {

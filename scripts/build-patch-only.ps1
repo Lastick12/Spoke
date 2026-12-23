@@ -43,6 +43,9 @@ $stage = Join-Path $tempRoot ("vc-patch-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage, $UpdatesDir | Out-Null
 try {
   Copy-Item -LiteralPath "$root\client\dist", "$root\client\dist-electron", "$root\client\package.json" -Destination $stage -Recurse
+  # The updater recreates resources/app and only carries over node_modules.
+  New-Item -ItemType Directory -Path "$stage\assets" | Out-Null
+  Copy-Item -LiteralPath "$root\client\assets\icons" -Destination "$stage\assets" -Recurse
   $modules = Join-Path $stage 'node_modules'
   New-Item -ItemType Directory -Path "$modules\loopback-capture\prebuilds" | Out-Null
   $capture = "$root\client\node_modules\loopback-capture"

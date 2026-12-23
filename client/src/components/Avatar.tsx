@@ -2,7 +2,23 @@ import React, { useEffect, useState } from 'react';
 import { pickAvatarColorForIdentity } from '../settings';
 import type { ParticipantPresence, ServerSession } from '../types';
 
-const cache = new Map<string, Promise<string>>();
+type CachedAsset = { url: Promise<string>; users: number; bytes: number };
+const cache = new Map<string, CachedAsset>();
+const inactive = new Map<string, CachedAsset>();
+let idleBytes = 0;
+const MAX_IDLE_BYTES = 8 * 1024 * 1024;
+function release(key: string, entry: CachedAsset) {
+  if (entry.users || cache.get(key) !== entry || inactive.has(key)) return;
+  inactive.set(key, entry);
+  idleBytes += entry.bytes;
+  for (const [id, old] of inactive) {
+    if (idleBytes <= MAX_IDLE_BYTES && inactive.size <= 96) break;
+    inactive.delete(id);
+    cache.delete(id);
+    idleBytes -= old.bytes;
+    void old.url.then(url => URL.revokeObjectURL(url));
+  }
+}
 const avgColorCache = new Map<string, Promise<string>>();
 
 export function useAsset(session: ServerSession | null, token?: string, enabled = true): string | null {
@@ -14,19 +30,29 @@ export function useAsset(session: ServerSession | null, token?: string, enabled 
     if (!baseUrl || !password || !token || !enabled) return;
     let active = true;
     const key = baseUrl + '/' + token;
-    let pending = cache.get(key);
-    if (!pending) {
-      pending = fetch(`${baseUrl}/api/asset/${token}`, {
+    let entry = cache.get(key);
+    if (!entry) {
+      const request = fetch(`${baseUrl}/api/asset/${token}`, {
         headers: { 'X-VC-Password': password }, redirect: 'error', cache: 'force-cache',
       }).then(async response => {
         if (!response.ok) throw new Error('Asset unavailable');
-        return URL.createObjectURL(await response.blob());
+        const blob = await response.blob();
+        entry!.bytes = blob.size;
+        return URL.createObjectURL(blob);
       });
-      cache.set(key, pending);
-      pending.catch(() => cache.delete(key));
+      entry = { url: request, users: 0, bytes: 0 };
+      cache.set(key, entry);
+      request.catch(() => cache.delete(key));
     }
-    void pending.then(value => { if (active) setUrl(value); }).catch(() => { if (active) setUrl(null); });
-    return () => { active = false; };
+    const asset = entry;
+    if (inactive.delete(key)) idleBytes -= asset.bytes;
+    asset.users++;
+    void asset.url.then(value => { if (active) setUrl(value); }).catch(() => { if (active) setUrl(null); });
+    return () => {
+      active = false;
+      asset.users--;
+      if (!asset.users) void asset.url.then(() => release(key, asset), () => {});
+    };
   }, [baseUrl, password, token, enabled]);
   return url;
 }

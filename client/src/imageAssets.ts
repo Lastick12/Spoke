@@ -39,6 +39,14 @@ function encodeCanvas(canvas: HTMLCanvasElement, quality: number): Promise<Blob>
   });
 }
 
+async function encodeWithinLimit(canvas: HTMLCanvasElement, maxBytes: number): Promise<EncodedImage> {
+  for (const quality of [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3]) {
+    const encoded = await blobBase64(await encodeCanvas(canvas, quality));
+    if (encoded.bytes <= maxBytes) return encoded;
+  }
+  throw new Error(`Не удалось сжать изображение до ${Math.round(maxBytes / 1024)} КБ.`);
+}
+
 export async function resizeWebP(file: File, width: number, height: number, maxBytes: number, crop = true): Promise<EncodedImage> {
   const image = await decodeImage(file);
   try {
@@ -57,18 +65,43 @@ export async function resizeWebP(file: File, width: number, height: number, maxB
     const drawWidth = source.width * scale;
     const drawHeight = source.height * scale;
     context.drawImage(image, (outputWidth - drawWidth) / 2, (outputHeight - drawHeight) / 2, drawWidth, drawHeight);
-    for (const quality of [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3]) {
-      const encoded = await blobBase64(await encodeCanvas(canvas, quality));
-      if (encoded.bytes <= maxBytes) return encoded;
+    return encodeWithinLimit(canvas, maxBytes);
+  } finally {
+    if ('close' in image) image.close();
+  }
+}
+
+export interface AvatarCrop {
+  x: number;
+  y: number;
+  size: number;
+}
+
+export async function cropAvatar(file: File, crop: AvatarCrop): Promise<EncodedImage> {
+  const image = await decodeImage(file);
+  try {
+    const source = dimensions(image);
+    if (!source.width || !source.height || ![crop.x, crop.y, crop.size].every(Number.isFinite) || crop.size <= 0) {
+      throw new Error('Не удалось прочитать область изображения.');
     }
-    throw new Error(`Не удалось сжать изображение до ${Math.round(maxBytes / 1024)} КБ.`);
+    const size = Math.min(crop.size, source.width, source.height);
+    const x = Math.max(0, Math.min(source.width - size, crop.x));
+    const y = Math.max(0, Math.min(source.height - size, crop.y));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Обработка изображений недоступна.');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, x, y, size, size, 0, 0, 256, 256);
+    return encodeWithinLimit(canvas, 64 * 1024);
   } finally {
     if ('close' in image) image.close();
   }
 }
 
 export async function prepareAvatar(file: File): Promise<{ avatar: string; animatedAvatar?: string }> {
-  const avatar = await resizeWebP(file, 128, 128, 20 * 1024);
+  const avatar = await resizeWebP(file, 256, 256, 64 * 1024);
   if (file.type !== 'image/gif' && !/\.gif$/i.test(file.name)) return { avatar: avatar.base64, animatedAvatar: '' };
   if (file.size > 512 * 1024) throw new Error('GIF должен быть не больше 512 КБ.');
   const animated = await blobBase64(file);

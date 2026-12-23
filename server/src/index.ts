@@ -34,6 +34,7 @@ interface ParticipantState {
 }
 
 interface ClientSession {
+  initialInvisible?: boolean;
   transfer?:{id:string;code:string;until:number};
   ticket:string;
   voice?:string;
@@ -162,7 +163,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.8.2',
+    version: '1.8.4',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -261,7 +262,7 @@ async function main(): Promise<void> {
   }
   function people(viewer?: ClientSession) {
     return Array.from(sessions.values()).filter(s => {
-      if (config.profiles[s.state.identity]?.status !== 'invisible') return true;
+      if (!s.initialInvisible && config.profiles[s.state.identity]?.status !== 'invisible') return true;
       return s === viewer || Boolean(viewer?.state.roomId && viewer.state.roomId === s.state.roomId);
     }).map(s => {
       const r = limits(s.state.identity,s.role);
@@ -669,6 +670,7 @@ async function main(): Promise<void> {
       }
       if(Object.keys(next).length)config.profiles[id]=next;else delete config.profiles[id];
       saveConfig(configPath,config);
+      if (b.status !== undefined) caller.initialInvisible = false;
       sweepAssets(baseDir,config);
       broadcastState();
       sendJson(res,200,{ok:true,profile:next});
@@ -714,7 +716,7 @@ async function main(): Promise<void> {
           ...capabilities,
           mediaReady: livekit.online(),
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-          onlineCount: [...sessions.values()].filter(s=>config.profiles[s.state.identity]?.status!=='invisible').length,
+          onlineCount: [...sessions.values()].filter(s=>!s.initialInvisible && config.profiles[s.state.identity]?.status!=='invisible').length,
         });
         return;
       }
@@ -1056,11 +1058,11 @@ async function main(): Promise<void> {
       const role = config.ownerId===identity?'owner':roleOf(req.headers['x-vc-password'] ?? hello.password)!;
       const prior = sessions.get(identity) ?? mod.tickets.get(identity);
       if (mod.blocked(identity,ip,role) || (prior && superior(prior.role,role))) return ws.close(4004,'Blocked');
-      registerSession(ws, identity, name, role, ip);
+      registerSession(ws, identity, name, role, ip, hello.status === 'invisible');
     });
   });
 
-  function registerSession(ws: WebSocket, identity: string, name: string, role: Role, ip: string) {
+  function registerSession(ws: WebSocket, identity: string, name: string, role: Role, ip: string, initialInvisible: boolean) {
 
     // Replace existing session with same identity if reconnecting
     const prev = sessions.get(identity);
@@ -1072,7 +1074,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const session: ClientSession = { role, ip, ticket:randomUUID(),voice:prev?.voice,
+    const session: ClientSession = { role, ip, initialInvisible, ticket:randomUUID(),voice:prev?.voice,
       ws,
       state: {
         identity,
@@ -1200,7 +1202,7 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.8.2 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.8.4 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
   console.log(`  Вход до:                ${config.expires ? new Date(config.expires).toLocaleString('ru-RU') : 'бессрочно'}`);

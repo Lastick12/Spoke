@@ -5,11 +5,12 @@ import {
 import type {
   Badge, ParticipantPresence, PresenceStatus, RoomInfo, ServerSession, UserSettings,
 } from '../types';
-import { post, ServerError } from '../network/endpoints';
+import { editVisibleProfile, fieldsFor, profileKey } from '../profiles';
 import { encodedDataUrl, prepareAvatar, prepareBanner } from '../imageAssets';
 import { AVATAR_PALETTE } from '../settings';
 import { AssetImage, Avatar, ProfileBanner } from './Avatar';
 import { Dialog } from './Dialog';
+import { ImageCropDialog } from './ImageCropDialog';
 import { Actions, canModerate } from './Management';
 import { badgeColor, roleColorStyle } from './Roles';
 
@@ -58,15 +59,17 @@ export function ProfileCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const personal = fieldsFor(settings, profileKey(session));
   // Inline full-editor draft state (for self)
-  const [draftName, setDraftName] = useState(settings.displayName);
+  const [draftName, setDraftName] = useState(personal.displayName);
   const [draftAbout, setDraftAbout] = useState(person.about || '');
   const [draftCustomStatus, setDraftCustomStatus] = useState(person.customStatus || '');
-  const [draftColor, setDraftColor] = useState(settings.avatarColor);
+  const [draftColor, setDraftColor] = useState(personal.avatarColor);
   const [draftAvatar, setDraftAvatar] = useState<string | undefined>(undefined);
   const [draftAnimatedAvatar, setDraftAnimatedAvatar] = useState<string | undefined>(undefined);
   const [draftBanner, setDraftBanner] = useState<string | undefined>(undefined);
   const [draftBannerType, setDraftBannerType] = useState<'image/webp' | 'image/gif'>('image/webp');
+  const [cropFile, setCropFile] = useState<File>();
 
   const currentStatus: PresenceStatus = person.status || (isSelf ? settings.profileStatus : 'online') || 'online';
   const currentStatusLabel = STATUS_OPTIONS.find(s => s.value === currentStatus)?.label || 'В сети';
@@ -83,10 +86,10 @@ export function ProfileCard({
   }, [mode, onClose]);
 
   const enterEdit = () => {
-    setDraftName(settings.displayName);
-    setDraftAbout(person.about || '');
-    setDraftCustomStatus(person.customStatus || '');
-    setDraftColor(settings.avatarColor);
+    setDraftName(personal.displayName);
+    setDraftAbout(personal.about);
+    setDraftCustomStatus(personal.customStatus);
+    setDraftColor(personal.avatarColor);
     setDraftAvatar(undefined);
     setDraftAnimatedAvatar(undefined);
     setDraftBanner(undefined);
@@ -97,32 +100,24 @@ export function ProfileCard({
     setEditing(true);
   };
 
-  const applyPresenceStatus = async (next: PresenceStatus) => {
-    if (!session.ticket || busy) return;
-    setBusy(true); setError('');
-    try {
-      await post(session.baseUrl, '/api/profile', { ticket: session.ticket, status: next });
-      onUpdateSettings({ profileStatus: next });
-      setStatusMenuOpen(false);
-    } catch (err) {
-      setError(err instanceof ServerError ? err.message : 'Не удалось изменить статус.');
-    } finally { setBusy(false); }
+  const applyPresenceStatus = (next: PresenceStatus) => {
+    onUpdateSettings(editVisibleProfile(settings, session, { profileStatus: next }));
+    setStatusMenuOpen(false);
   };
 
-  const saveQuickStatus = async (nextText: string) => {
-    if (!session.ticket || busy) return;
-    setBusy(true); setError('');
-    try {
-      await post(session.baseUrl, '/api/profile', { ticket: session.ticket, customStatus: nextText.trim() });
-      setStatusEditorOpen(false);
-    } catch (err) {
-      setError(err instanceof ServerError ? err.message : 'Не удалось обновить статус.');
-    } finally { setBusy(false); }
+  const saveQuickStatus = (nextText: string) => {
+    onUpdateSettings(editVisibleProfile(settings, session, { customStatus: nextText.trim() }));
+    setStatusEditorOpen(false);
   };
 
   const chooseAvatar = async (file?: File) => {
     if (!file) return;
-    setBusy(true); setError('');
+    setError('');
+    if (file.type !== 'image/gif' && !/\.gif$/i.test(file.name)) {
+      setCropFile(file);
+      return;
+    }
+    setBusy(true);
     try {
       const next = await prepareAvatar(file);
       setDraftAvatar(next.avatar);
@@ -144,24 +139,15 @@ export function ProfileCard({
     } finally { setBusy(false); }
   };
 
-  const saveInlineProfile = async () => {
-    if (!draftName.trim() || !session.ticket || busy) return;
-    setBusy(true); setError('');
-    try {
-      await post(session.baseUrl, '/api/profile', {
-        ticket: session.ticket,
-        about: draftAbout,
-        customStatus: draftCustomStatus,
-        avatarColor: draftColor,
-        ...(draftAvatar !== undefined ? { avatar: draftAvatar } : {}),
-        ...(draftAnimatedAvatar !== undefined ? { animatedAvatar: draftAnimatedAvatar } : {}),
-        ...(draftBanner !== undefined ? { banner: draftBanner } : {}),
-      });
-      onUpdateSettings({ displayName: draftName.trim(), avatarColor: draftColor });
-      setEditing(false);
-    } catch (err) {
-      setError(err instanceof ServerError ? err.message : 'Не удалось сохранить профиль.');
-    } finally { setBusy(false); }
+  const saveInlineProfile = () => {
+    if (!draftName.trim() || busy) return;
+    onUpdateSettings(editVisibleProfile(settings, session, {
+      displayName: draftName.trim(), about: draftAbout.trim(),
+      customStatus: draftCustomStatus.trim(), avatarColor: draftColor,
+      ...(draftAvatar !== undefined ? { avatar: draftAvatar, animatedAvatar: draftAnimatedAvatar || '' } : {}),
+      ...(draftBanner !== undefined ? { banner: draftBanner, bannerType: draftBannerType } : {}),
+    }));
+    setEditing(false);
   };
 
   const copyDeviceId = () => {
@@ -461,12 +447,16 @@ export function ProfileCard({
     </section>
   );
 
+  const crop = cropFile && <ImageCropDialog file={cropFile} onCancel={() => setCropFile(undefined)} onDone={next => {
+    setDraftAvatar(next);
+    setDraftAnimatedAvatar('');
+    setCropFile(undefined);
+  }}/>;
   if (mode === 'popover') {
-    return (
-      <div className="profile-popover-backdrop" onClick={onClose}>
-        {card}
-      </div>
-    );
+    return <>
+      <div className="profile-popover-backdrop" onClick={onClose}>{card}</div>
+      {crop}
+    </>;
   }
-  return <Dialog onClose={onClose}>{card}</Dialog>;
+  return <><Dialog onClose={onClose}>{card}</Dialog>{crop}</>;
 }

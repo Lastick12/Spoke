@@ -1,6 +1,6 @@
 {
   "name": "spoke-client",
-  "version": "1.8.2",
+  "version": "1.8.4",
   "license": "MIT",
   "description": "Spoke - Portable Windows voice chat and screen sharing client",
   "private": true,
@@ -44,6 +44,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "assets/icons/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -74,7 +75,8 @@
           ]
         }
       ],
-      "signAndEditExecutable": false
+      "icon": "assets/icons/app-512.png",
+      "signAndEditExecutable": true
     }
   }
 }

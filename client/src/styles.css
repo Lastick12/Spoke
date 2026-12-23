@@ -1496,13 +1496,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 @media (max-height: 680px) { .server-library .library-list { min-height: 104px; } }
 /* Server rail, channel header and voice controls */
 .app-shell { --rail:68px; --line:#ffffff12; background:#121214 }
-.servers { flex:0 0 var(--rail); padding:10px 0 174px; display:flex; flex-direction:column; align-items:center; gap:9px; overflow:auto; scrollbar-width:none }
-.servers button { position:relative; flex:none; width:42px; height:42px; border-radius:21px; background:#28282d; color:#d4d5dc; font-weight:650; border:0; cursor:pointer; display:grid; place-items:center; transition:border-radius .16s ease, background-color .16s ease, color .16s ease }
-.servers button::before { content:''; position:absolute; left:-13px; top:50%; width:4px; height:0; border-radius:0 4px 4px 0; background:var(--text-0); transform:translateY(-50%); opacity:0; transition:height .16s ease, opacity .16s ease, background-color .16s ease; pointer-events:none }
-.servers button:hover { border-radius:14px; background:var(--accent); color:white }
-.servers button:hover::before { height:18px; opacity:.65 }
-.servers [aria-current=true] { border-radius:14px; background:var(--accent); color:white; box-shadow:none }
-.servers [aria-current=true]::before { height:30px; opacity:1; background:var(--accent) }
 .app-shell .sidebar {width:clamp(195px,16vw,246px);background:#19191c;border:1px solid var(--line);border-bottom:0;border-radius:12px 0 0}
 .app-shell .main-stage,.app-shell .members {background:#1b1b1e}
 .app-shell .members {width:clamp(200px,21vw,270px);border-left:1px solid var(--line)}
@@ -1646,6 +1639,15 @@ button.server-title {display:flex;align-items:center;gap:5px;border:none;backgro
 .profile-upload-row>div:first-child{flex:1;min-width:0}
 .profile-upload-row strong{font-size:13px}
 .profile-upload-row .help-text{margin-top:3px}
+.avatar-crop-dialog{width:min(460px,94vw)}
+.avatar-crop-dialog .modal-header p{margin-top:4px;color:var(--text-1);font-size:12px}
+.avatar-crop-dialog .modal-body{padding:18px 22px 8px}
+.avatar-crop-dialog .modal-footer{padding:14px 22px 20px}
+.avatar-crop-preview{position:relative;width:320px;height:320px;max-width:100%;margin:0 auto;overflow:hidden;border-radius:50%;background:var(--bg-0);box-shadow:0 0 0 2px var(--accent),0 0 0 8px var(--bg-2);cursor:grab;touch-action:none;user-select:none}
+.avatar-crop-preview:active{cursor:grabbing}
+.avatar-crop-preview img{position:absolute;max-width:none;pointer-events:none;user-select:none}
+.avatar-crop-zoom{display:grid;grid-template-columns:auto minmax(0,1fr) 32px;align-items:center;gap:12px;margin:22px 0 4px;font-size:12px;color:var(--text-1)}
+.avatar-crop-zoom input{width:100%}
 .file-button{position:relative;cursor:pointer;white-space:nowrap}
 .file-button input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 input[type=text],input[type=password],select,textarea{background:var(--bg-0);border:1px solid var(--border);border-radius:8px;padding:9px 12px;outline:none;color:var(--text-0);font:inherit}
@@ -1669,8 +1671,6 @@ textarea{resize:vertical;min-height:78px;max-height:180px;line-height:1.45;user-
 :root[data-color-scheme=light] .server-choice.chosen,:root[data-color-scheme=light] .server-choice:hover{background:var(--panel-hover);border-color:transparent}
 :root[data-color-scheme=light] .join-feedback{background:#e4f5ee;color:#187453}
 :root[data-color-scheme=light] .app-shell,:root[data-color-scheme=light] .servers{color:var(--text-0)}
-:root[data-color-scheme=light] .servers button{background:var(--bg-0);color:var(--text-1)}
-:root[data-color-scheme=light] .servers button:hover,:root[data-color-scheme=light] .servers [aria-current=true]{background:var(--accent);color:#fff}
 :root[data-color-scheme=light] .app-shell .sidebar{border-color:var(--line)}
 :root[data-color-scheme=light] .sidebar .room-item,:root[data-color-scheme=light] .member-row{color:var(--text-1)}
 :root[data-color-scheme=light] .room-item:hover,:root[data-color-scheme=light] .room-item.active,:root[data-color-scheme=light] .settings-nav button.active{background:var(--selection);color:var(--text-0)}
@@ -1699,7 +1699,6 @@ textarea{resize:vertical;min-height:78px;max-height:180px;line-height:1.45;user-
 :root[data-color-scheme=light] .connection-summary.bad{background:#fde5e7;color:#a62b35}
 :root[data-color-scheme=light] .empty-stage .connect-logo{background:var(--panel-hover);color:var(--accent)}
 :root[data-color-scheme=light] .manage [aria-pressed=true]{box-shadow:inset 0 0 0 1px #00000018}
-.servers button:hover,.servers [aria-current=true]{background:var(--accent)}
 .settings-nav button.active svg,.room-item.active svg{color:var(--accent)}
 [data-density=compact] .sidebar .room-item{min-height:29px;padding-block:3px}
 [data-density=compact] .member-row{padding-block:2px}

@@ -25,26 +25,27 @@ function validPorts(value: Partial<Ports>) {
   });
 }
 
-function tcpFree(port: number) {
+function tcpFree(port: number, host: string) {
   return new Promise<boolean>(resolve => {
     const server = net.createServer();
     server.unref();
     server.once('error', () => resolve(false));
-    server.listen(port, '0.0.0.0', () => server.close(() => resolve(true)));
+    server.listen(port, host, () => server.close(() => resolve(true)));
   });
 }
 
-function udpFree(port: number) {
+function udpFree(port: number, host: string) {
   return new Promise<boolean>(resolve => {
     const socket = dgram.createSocket('udp4');
     socket.unref();
     socket.once('error', () => resolve(false));
-    socket.bind(port, '0.0.0.0', () => socket.close(() => resolve(true)));
+    socket.bind(port, host, () => socket.close(() => resolve(true)));
   });
 }
 
 export function installHost(window: () => BrowserWindow | null, register: typeof ipcMain.handle) {
   const profiles = new Map<string, Profile>();
+  const deleting = new Set<string>();
   const root = path.join(app.getPath('userData'), 'hosts');
   const legacy = path.join(app.getPath('userData'), 'host');
   let exiting = false;
@@ -62,10 +63,10 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
   };
   const launchPath = (base: string) => path.join(base, 'host-launch.json');
   const saveLaunch = (profile: Profile) => {
-    const { selectedNetworks, internet, upnp, autoStart } = profile.status;
+    const { selectedNetworks, internet, upnp, autoStart, fingerprint } = profile.status;
     const target = launchPath(profile.base);
     const temporary = target + '.' + process.pid + '.tmp';
-    fs.writeFileSync(temporary, JSON.stringify({ addresses: selectedNetworks, internet, upnp, autoStart }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(temporary, JSON.stringify({ addresses: selectedNetworks, internet, upnp, autoStart, fingerprint }, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, target);
   };
 
@@ -79,13 +80,14 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
     try {
       const config = JSON.parse(fs.readFileSync(path.join(base, 'server-config.json'), 'utf8').replace(/^\uFEFF/, '')) as Partial<Ports> & { serverName?: string };
       if (!validPorts(config)) continue;
-      let saved: { addresses?: string[]; internet?: boolean; upnp?: boolean; autoStart?: boolean } = {};
+      let saved: { addresses?: string[]; internet?: boolean; upnp?: boolean; autoStart?: boolean; fingerprint?: string } = {};
       try { saved = JSON.parse(fs.readFileSync(launchPath(base), 'utf8')); } catch { /* Defaults for profiles created by older versions. */ }
       profiles.set(entry.name, {
         id: entry.name, base,
         ports: { apiPort: config.apiPort!, livekitPort: config.livekitPort!, tcpPort: config.tcpPort!, udpPort: config.udpPort! },
         status: {
           id: entry.name, phase: 'idle', name: config.serverName || 'Мой сервер',
+          fingerprint: saved.fingerprint,
           selectedNetworks: Array.isArray(saved.addresses) ? saved.addresses.filter(value => typeof value === 'string') : undefined,
           internet: saved.internet === true, upnp: saved.upnp !== false, autoStart: saved.autoStart === true,
         },
@@ -95,11 +97,15 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
 
   async function allocatePorts(): Promise<Ports> {
     const reserved = new Set<number>();
+    const addresses = [...new Set(['127.0.0.1', ...hostNetworks().map(network => network.address)])];
     for (const profile of profiles.values()) Object.values(profile.ports).forEach(port => reserved.add(port));
     for (let apiPort = DEFAULT_PORTS.apiPort; apiPort <= 65000; apiPort += 20) {
       const candidate = { apiPort, livekitPort: apiPort - 10, tcpPort: apiPort - 9, udpPort: apiPort - 8 };
       if (Object.values(candidate).some(port => reserved.has(port))) continue;
-      const free = await Promise.all([tcpFree(candidate.apiPort), tcpFree(candidate.livekitPort), tcpFree(candidate.tcpPort), udpFree(candidate.udpPort)]);
+      const free = await Promise.all(addresses.flatMap(address => [
+        tcpFree(candidate.apiPort, address), tcpFree(candidate.livekitPort, address),
+        tcpFree(candidate.tcpPort, address), udpFree(candidate.udpPort, address),
+      ]));
       if (free.every(Boolean)) return candidate;
     }
     throw new Error('Не удалось найти свободные порты для нового сервера.');
@@ -130,6 +136,7 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
   async function start(input: HostOptions) {
     if (exiting || updating) throw new Error('Сейчас нельзя запустить сервер.');
     const existing = input.id ? profiles.get(input.id) : undefined;
+    if (input.id && deleting.has(input.id)) throw new Error('Сервер удаляется.');
     if (input.id && !existing) throw new Error('Сохранённый сервер не найден.');
     if (existing?.child || existing?.status.phase === 'starting' || existing?.status.phase === 'stopping' || creating) return;
     const resume = input.resume === true && Boolean(existing);
@@ -187,10 +194,14 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
         }
         if (current.status.phase !== 'starting') return;
         if (msg.event === 'failed') error = msg.message || 'Ошибка запуска.';
-        if (msg.event === 'ready') publish(current, {
-          phase: 'running', name: msg.name || name, invite: msg.invite, ownerInvite: msg.ownerInvite,
-          expires: msg.expires, addresses: msg.addresses, publicMode: msg.publicMode, warning: msg.warning,
-        });
+        if (msg.event === 'ready') {
+          publish(current, {
+            phase: 'running', name: msg.name || name, invite: msg.invite, ownerInvite: msg.ownerInvite,
+            fingerprint: msg.fingerprint, expires: msg.expires, addresses: msg.addresses,
+            publicMode: msg.publicMode, warning: msg.warning,
+          });
+          try { saveLaunch(current); } catch { /* The launch settings are already on disk. */ }
+        }
       });
       proc.once('close', () => {
         if (proc !== current.child) return;
@@ -216,6 +227,27 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
   handle('host:status', () => statuses());
   handle('host:start', (input: HostOptions) => start(input));
   handle('host:stop', (id?: string) => stop(id));
+  handle('host:delete', async (id: string) => {
+    const profile = profiles.get(id);
+    if (!profile || !id || deleting.has(id) || exiting || updating) throw new Error('Сервер недоступен.');
+    deleting.add(id);
+    try {
+      if (profile.child) {
+        stop(id);
+        await waitForStop(profile);
+      }
+      // Only a known, stopped profile directly inside this client's hosts folder.
+      const base = profile.base;
+      if (profile.child || path.dirname(base) !== root || path.basename(base) !== id ||
+          fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(base).isSymbolicLink() ||
+          fs.realpathSync(base) !== path.join(fs.realpathSync(root), id)) {
+        throw new Error('Не удалось проверить папку сервера.');
+      }
+      fs.rmSync(base, { recursive: true, maxRetries: 2 });
+      profiles.delete(id);
+      send();
+    } finally { deleting.delete(id); }
+  });
 
   const stopAll = async () => {
     const waits = [...profiles.values()].filter(profile => profile.child).map(waitForStop);
@@ -236,6 +268,11 @@ export function installHost(window: () => BrowserWindow | null, register: typeof
   });
 
   return {
+    localPort(fingerprint: string) {
+      for (const profile of profiles.values()) {
+        if (profile.status.phase === 'running' && profile.status.fingerprint === fingerprint) return profile.ports.apiPort;
+      }
+    },
     async stopForUpdate() {
       updating = true;
       await stopAll();

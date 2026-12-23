@@ -1,5 +1,6 @@
 import type { RoomInfo, SavedServer, ServerSession } from '../types';
 import { normalizeServerUrl } from '../settings';
+import { sameServer } from '../servers';
 
 export type Access = {room?:string} & Pick<SavedServer, 'address' | 'password' | 'fingerprint' | 'lan' | 'mediaKey' | 'hostId'>;
 export type Login = { session: ServerSession; rooms: RoomInfo[]; hostId?: string };
@@ -63,7 +64,7 @@ export async function login(access: Access, signal?: AbortSignal): Promise<Login
       baseUrl, password: access.password, serverName: data.serverName || 'Голосовой сервер',
       fingerprint: access.fingerprint, protocolVersion, turn: secure ? getRelay(data.turn) : null,
       room:access.room,secureRoles:data.secureRoles===true,management: data.management === true, mediaKey: access.mediaKey, role: data.role, guestPassword: data.guestPassword,
-      savedAddress, inviteAddress: invite.origin, lan: data.lan ?? access.lan,
+      savedAddress, hostId: access.hostId, inviteAddress: invite.origin, lan: data.lan ?? access.lan,
     },
     rooms: data.rooms,
   };
@@ -88,13 +89,15 @@ export function describeConnectionError(err: unknown, secure: boolean, devMode =
 
 export function savedLogin(login: Login, saved: SavedServer[]): SavedServer[] {
   const { savedAddress: baseUrl, password, fingerprint, serverName, lan, mediaKey } = login.session;
-  const previous = saved.find(s => normalizeServerUrl(s.address) === baseUrl);
+  const previous = saved.find(s => sameServer(s, login.session) || (!!login.hostId && s.hostId === login.hostId));
   const next: SavedServer = {
     id: previous?.id || crypto.randomUUID(), hostId: login.hostId || previous?.hostId,
     label: serverName, address: baseUrl, password, fingerprint, lan, mediaKey,
     fallback: previous?.fallback && previous.fingerprint === fingerprint,
   };
-  return [next, ...saved.filter(s => s.id !== next.id)].slice(0, 8);
+  if (!previous) return [...saved, next];
+  if ((Object.keys(next) as (keyof SavedServer)[]).every(k => next[k] === previous[k])) return saved;
+  return saved.map(s => s === previous ? next : s);
 }
 
 export function fallbackServers(saved: SavedServer[], current: string) {

@@ -25,13 +25,13 @@ if (!process.versions.electron) {
     const server = net.createServer();
     server.unref();
     server.once('error', () => resolve(false));
-    server.listen(port, '0.0.0.0', () => server.close(() => resolve(true)));
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
   });
   const udpFree = port => new Promise(resolve => {
     const socket = dgram.createSocket('udp4');
     socket.unref();
     socket.once('error', () => resolve(false));
-    socket.bind(port, '0.0.0.0', () => socket.close(() => resolve(true)));
+    socket.bind(port, '127.0.0.1', () => socket.close(() => resolve(true)));
   });
   (async () => {
     try {
@@ -54,7 +54,12 @@ if (!process.versions.electron) {
   return;
 }
 
-const { app } = require('electron');
+const { app, desktopCapturer, nativeImage } = require('electron');
+if (process.env.VC_TEST_MULTI) {
+  desktopCapturer.getSources = async () => [{
+    id: 'window:1:0', name: 'Тестовое окно', thumbnail: nativeImage.createEmpty(),
+  }];
+}
 const profile = process.env.VC_TEST_PROFILE;
 const phase = Number(process.env.VC_TEST_PHASE);
 app.setPath('userData', profile);
@@ -113,9 +118,9 @@ async function runPhase() {
   if (phase === 1) {
     await until("document.querySelector('.name-dialog input')", 'one-time display name');
     await js(`(() => { const input = document.querySelector('.name-dialog input');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Host tester');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Саша');
       input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-    await js("document.querySelector('.name-dialog button[type=submit]').click()");
+    await js("document.querySelector('.name-dialog [data-save-profile]').click()");
     await until("!document.querySelector('.name-dialog')", 'save display name');
   }
   assert.equal(await js("!!document.querySelector('.name-dialog')"), false, 'Display name must be requested only once');
@@ -132,7 +137,19 @@ async function runPhase() {
 
     const networks = await js('window.vcAPI.hostNetworks()');
     const addresses = networks.length ? [networks[0].address] : [];
-    const secondId = await js(`window.vcAPI.startHost({name:'Второй сервер',password:'',addresses:${JSON.stringify(addresses)},internet:false,upnp:true,autoStart:true})`);
+    // Reproduce a second Spoke process listening only on a specific address.
+    // A wildcard bind can succeed on Windows even while loopback is busy.
+    const occupied = net.createServer(socket => socket.destroy());
+    await new Promise((resolve, reject) => {
+      occupied.once('error', error => error.code === 'EADDRINUSE' ? resolve() : reject(error));
+      occupied.listen(7890, '127.0.0.1', resolve);
+    });
+    let secondId;
+    try {
+      secondId = await js(`window.vcAPI.startHost({name:'Второй сервер',password:'',addresses:${JSON.stringify(addresses)},internet:false,upnp:true,autoStart:true})`);
+    } finally {
+      if (occupied.listening) await new Promise(resolve => occupied.close(resolve));
+    }
     assert.ok(secondId && secondId !== 'default');
     await until(running(secondId), 'second host starts');
     await js("window.vcAPI.startHost({id:'default',resume:true})");
@@ -145,6 +162,8 @@ async function runPhase() {
     const firstPorts = [firstConfig.apiPort, firstConfig.livekitPort, firstConfig.tcpPort, firstConfig.udpPort];
     const secondPorts = [secondConfig.apiPort, secondConfig.livekitPort, secondConfig.tcpPort, secondConfig.udpPort];
     assert.ok(firstPorts.every(port => !secondPorts.includes(port)));
+    assert.notEqual(secondConfig.apiPort, 7890, 'new host must skip a busy loopback port');
+    console.log('PASS busy loopback port skipped, selected', secondConfig.apiPort);
     assert.equal(firstConfig.apiPort, 28310);
     assert.equal(firstConfig.serverName, 'Перенесённый сервер');
     const second = hosts.find(host => host.id === secondId);
@@ -181,10 +200,210 @@ async function runPhase() {
   assert.equal((await statuses()).find(host => host.id === 'default').autoStart, false);
   console.log('PASS full restart restores both profiles; only opted-in host auto-starts');
 
-  await js("document.querySelector('.hub-server-row .hub-host-action').click()");
+  // Host rows can change order after restarting the app.
+  const hostRow = name => `[...document.querySelectorAll('.hub-server-row')].find(row =>
+    row.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
+  const migratedRow = hostRow('Перенесённый сервер');
+  await until(`${migratedRow}?.querySelector('.hub-host-action:not(.host-resume):enabled')`, 'rehosted server ready in hub');
+  await js(`${migratedRow}.querySelector('.hub-host-action').click()`);
   await until("document.querySelector('.app-shell') && document.querySelector('.room-item')", 'enter rehosted server', 30000);
   await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'rehosted lobby');
+  if (process.env.VC_TEST_MULTI) {
+    await js(`(() => {
+      window.testPeers = [];
+      window.RTCPeerConnection = new Proxy(window.RTCPeerConnection, {
+        construct(target, args) {
+          const peer = Reflect.construct(target, args);
+          window.testPeers.push(peer);
+          return peer;
+        }
+      });
+    })()`);
+  }
   await js("document.querySelector('.room-item').click()");
   await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'voice after one-click rehost', 30000);
   console.log('PASS login, lobby and voice after full application restart');
+  const clientSettings = await js('window.vcAPI.loadSettings()');
+  assert.ok(clientSettings.savedServers.some(server => server.hostId === 'default'), 'current login must retain its host id');
+
+  await js("document.querySelector('.server-home').click()");
+  await until("document.querySelector('.hub-active-call')?.textContent.includes('Голос подключён')", 'hub preserves active voice');
+  assert.equal(await js("!!document.querySelector('.voice-status-state')"), false);
+  await js("document.querySelector('.hub-call-return').click()");
+  await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'return to the same voice session');
+  console.log('PASS hub and return preserve the active voice connection');
+
+  assert.equal(await js("getComputedStyle(document.querySelector('.server-home')).width"), '44px');
+  await js("document.querySelector('.add-server').click()");
+  await until("document.querySelector('.add-server-dialog') && document.querySelector('.hub-active-call')", 'add dialog opens directly over the hub');
+  assert.equal(await js("getComputedStyle(document.querySelector('.hub-logo')).width"), '44px');
+  assert.equal(await js("document.querySelector('.hub-logo').getAttribute('aria-current')"), 'true');
+  assert.equal(await js("getComputedStyle(document.querySelector('.hub-add')).width"), '44px');
+  await js("document.querySelector('.add-server-dialog .modal-header button').click()");
+  await js("document.querySelector('.hub-call-return').click()");
+  await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'return after direct add dialog');
+  console.log('PASS rail sizes and direct add dialog from an active server');
+
+  await js("document.querySelector('.server-home').click()");
+  await until("document.querySelector('.hub-active-call')", 'reopen hub');
+  if (process.env.VC_TEST_MULTI) {
+    await multiServer({ window, js, until, statuses, running, hostRow, second, profile });
+  }
+  await js(`${hostRow(second.name)}.querySelector('.hub-stop-host').click()`);
+  await js("document.querySelector('.host-stop-confirm').click()");
+  await until(idle(second.id), 'stop second host from hub');
+  assert.equal(await js(`(async () => ${running('default')})()`), true, 'current host must keep running');
+  await until("document.querySelector('.hub-active-call')?.textContent.includes('Голос подключён')", 'voice survives another host stop');
+  console.log('PASS hub stops only the selected host and preserves the current call');
+
+  await js(`${migratedRow}.querySelector('.hub-stop-host').click()`);
+  await js("document.querySelector('.host-stop-confirm').click()");
+  await until(idle('default'), 'stop current host from hub');
+  await until("!document.querySelector('.hub-active-call')", 'current session closes with its host');
+  console.log('PASS stopping the current host closes its client session');
+}
+
+async function multiServer({ window, js, until, statuses, running, hostRow, second, profile }) {
+  const click = selector => js(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const edit = (selector, value) => js(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  const snapshot = async name => {
+    if (!process.env.VC_TEST_SCREENS) return;
+    await delay(220);
+    window.webContents.invalidate();
+    await window.webContents.capturePage();
+    await delay(250);
+    const shot = await window.webContents.capturePage();
+    fs.mkdirSync(process.env.VC_TEST_SCREENS, {recursive:true});
+    fs.writeFileSync(path.join(process.env.VC_TEST_SCREENS, name + '.png'), shot.toPNG());
+  };
+  const names = ['Перенесённый сервер', second.name, 'Клуб друзей', 'Вечер кино', 'Игровая'];
+  const opened = name => until(`document.querySelector('.server-title strong')?.textContent === ${JSON.stringify(name)}
+    && document.querySelector('.server-sub').textContent.includes('В сети')`, 'open ' + name, 9000);
+  const titleOrder = () => js("Array.from(document.querySelectorAll('.rail-server'), el => el.title.split(' · ')[0])");
+  const railClick = name => js(`[...document.querySelectorAll('.rail-server')].find(el => el.title.split(' · ')[0] === ${JSON.stringify(name)}).click()`);
+  const hub = async () => {
+    await click('.server-home');
+    await until("document.querySelector('.hub-active-call')", 'persistent call');
+  };
+  await click('.hub-call-return');
+  await opened(names[0]);
+  // The only video source in this test is a tiny generated canvas.
+  await js(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320; canvas.height = 180;
+    const ctx = canvas.getContext('2d');
+    window.draw = setInterval(() => {
+      ctx.fillStyle = '#283444'; ctx.fillRect(0,0,320,180);
+      ctx.fillStyle = 'white'; ctx.fillRect(Date.now()/20%300,40,20,20);
+    },100);
+    window.synthetic = canvas.captureStream(10);
+    navigator.mediaDevices.getDisplayMedia = async () => synthetic;
+  })()`);
+  await click('.share-action');
+  await until("document.querySelector('.source-card')", 'virtual screen');
+  await click('.source-card');
+  await js("document.querySelector('.share-audio-box input:checked')?.click()");
+  await until("!document.querySelector('.share-audio-box input:checked')", 'test without desktop audio');
+  await click('.modal-footer .btn-primary');
+  await until("document.querySelector('.share-action[aria-pressed=true]')", 'start virtual screen');
+  await hub();
+  const peers = await js("testPeers.length");
+  assert.ok(peers > 0);
+  for (const name of names.slice(2)) {
+    const id = await js(`window.vcAPI.startHost({name:${JSON.stringify(name)},internet:false,upnp:false,autoStart:false})`);
+    await until(running(id), 'start ' + name);
+  }
+  assert.deepEqual(await titleOrder(), [names[0]], 'unvisited hosts stay off rail');
+  for (const name of names.slice(1)) {
+    await until(`${hostRow(name)}?.querySelector('.hub-host-action:enabled')`, 'ready ' + name);
+    await js(`${hostRow(name)}.querySelector('.hub-host-action').click()`);
+    await opened(name);
+    assert.ok(await js("document.querySelector('.voice-status-room')?.textContent.includes('Перенесённый сервер')"));
+    assert.equal(await js("!!document.querySelector('.room-item.active')"), false);
+    if (name !== names.at(-1)) await hub();
+  }
+  assert.deepEqual(await titleOrder(),names);
+  assert.equal(await js("testPeers.length"),peers);
+  assert.ok(await js("testPeers.some(pc => pc.connectionState === 'connected') && !testPeers.some(pc => pc.connectionState === 'closed')"));
+  assert.equal(await js("document.querySelectorAll('.rail-voice').length"), 1);
+  assert.ok(await js("synthetic.getVideoTracks()[0].readyState === 'live' && !!document.querySelector('.voice-actions .btn-danger')"));
+  await click('.voice-actions .btn-danger');
+  await until("!document.querySelector('.voice-actions .btn-danger')", 'stop screen from another tab');
+  await js("clearInterval(draw);synthetic.getTracks().forEach(t => t.stop())");
+  console.log('PASS five hosts, one uninterrupted media connection and live screen');
+  window.setContentSize(1200,760);
+  await snapshot('other');
+  const editor = async () => {
+    await click('.dock-btns button[aria-label="Настройки"]');
+    await click('.settings-nav button:nth-child(5)');
+    await until("document.querySelector('.profile-settings')",'profile editor');
+  };
+  const rename = async name => {
+    await edit('.profile-settings input[type=text]', name);
+    await click('[data-save-profile]');
+    await click('.modal-header .icon-btn');
+    await until(`document.querySelector('.user-info-btn strong')?.textContent === ${JSON.stringify(name)}`, 'profile sync ' + name, 5000);
+  };
+  await editor();
+  await rename('Алексей');
+  await editor();
+  await click('.profile-tabs button:last-child');
+  await snapshot('profiles');
+  await rename('Сокол');
+  await click('.voice-status-room');
+  await opened(names[0]);
+  await until("document.querySelector('.user-info-btn strong')?.textContent === 'Алексей'", 'global name on original call');
+  await editor();
+  await rename('Алексей Т');
+  await railClick(names[4]);
+  await opened(names[4]);
+  await until("document.querySelector('.user-info-btn strong')?.textContent === 'Сокол'", 'preserved server override');
+  await editor();
+  await click('.profile-tabs button:last-child');
+  await click('.profile-reset');
+  await click('.modal-header .icon-btn');
+  await until("document.querySelector('.user-info-btn strong')?.textContent === 'Алексей Т'", 'reset to global profile');
+  console.log('PASS global changes, independent override and reset');
+  assert.deepEqual(await titleOrder(),names);
+  await js("document.querySelector('.rail-server').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',altKey:true,bubbles:true}))");
+  const sorted = [names[1],names[0],...names.slice(2)];
+  await until("document.querySelector('.rail-server').title.startsWith('Второй')",'reorder');
+  await hub();
+  assert.deepEqual(await titleOrder(),sorted);
+  await snapshot('hub');
+  await js("document.querySelector('.rail-server').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:49,clientY:100}))");
+  await until("document.querySelector('.server-context')", 'server context menu');
+  await snapshot('menu');
+  await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+  await js(`${hostRow(second.name)}.querySelector('.server-pin').click()`);
+  await until("document.querySelectorAll('.rail-server').length===4", 'unpin without deleting');
+  await js(`${hostRow(second.name)}.querySelector('.server-pin').click()`);
+  await until("document.querySelectorAll('.rail-server').length===5", 'restore pin');
+  assert.equal(await js("Math.round(document.querySelector('.rail-indicator').getBoundingClientRect().top)"),
+    await js("Math.round(document.querySelector('.server-home').getBoundingClientRect().top + 6)"));
+  const last = (await statuses()).find(s=>s.name===names[4]);
+  await js(`${hostRow(last.name)}.querySelector('.host-delete').click()`);
+  await snapshot('delete');
+  await click('.host-delete-confirm');
+  await until(`!(await window.vcAPI.hostStatus()).some(s => s.id === ${JSON.stringify(last.id)})`, 'delete test host');
+  await until("document.querySelectorAll('.rail-server').length===4", 'unpin deleted host');
+  assert.equal(fs.existsSync(path.join(profile,'hosts',last.id)), false);
+  assert.ok(!(await js('window.vcAPI.loadSettings()')).savedServers.some(s=>s.hostId===last.id));
+  await railClick(names[2]);
+  await opened(names[2]);
+  assert.equal(await js('testPeers.length'),peers);
+  await click('.room-item');
+  await until("document.querySelector('.voice-status-room')?.textContent.includes('Клуб друзей') && document.querySelector('.voice-status-state').textContent.includes('Голос подключён')", 'explicit transfer into same room id');
+  assert.ok(await js('testPeers.length')>peers);
+  await snapshot('call');
+  await railClick(names[0]);
+  await opened(names[0]);
+  await click('.room-item');
+  await until("document.querySelector('.voice-status-room')?.textContent.includes('Перенесённый сервер') && document.querySelector('.voice-status-state').textContent.includes('Голос подключён')",'voice return');
+  await hub();
+  console.log('PASS stable manual order, delete local test host, explicit cross-server voice switch');
 }

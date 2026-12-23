@@ -7,6 +7,7 @@ const { fixture } = require('./server-fixture.cjs');
 
 const {signed}=require('./server-fixture.cjs');
 const AVATAR='UklGRkIEAABXRUJQVlA4WAoAAAAgAAAAfwAAfwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggVAIAADARAJ0BKoAAgAA+bTaXSCQjIiEoFAgogA2JY27hc/D51tqq3Uvyl/FXpO+NO4HImWA8Q/pAeYDHM/QA6UT9k/1uYwK1eWBhgPRaz1fsg9hbKqxXCv3275Kbhb3f/0nvTyAyEuHxzf1gNokd+ni9emSyAPBN8I0uLzTPwml0uuutUs5S7DxRypaXuTY3Pvt4AR+AAP79K0//sHV1WWwH/DQCRjDw6b1QFy9vmbvmwTB3q8gZGx+w5oQpcs/QyE1CfKZ4mGtY73pd3mP36bA5UmwaCY75XCC+3O4ANKIhDf/yDbo/kY2EsOYHda+DrUNxtkLfc22LX1JBmCx8GZUQJvgZtMHHD19t2R7/YAMAqFG5amskbJ4x5tYc0CoRcYOPOiiTLtjDEyV3p+JDQf/Vyg1+xvXQ3ZX4CS3od1TqZvqbBE3yDwqOiiIrLMW4DUkeCxeN9rTYBdC1QrckFyak9DfcrC8iKEZMjA93dttO6Z5hMLMEzP9rH7FwY4LOnBxQada+YYVWH7queY9fT/eQIemmksh9hUvYUbQ3yZRN2lZ8pDbzTRITxpqt2dRV/10BaoyVDn/Pfsbgb1wJdmX/Kt2VBOXxdUfyBw2pNwR8VGw66YcGVSlphpkFlfPrjrGPmstb2XT+5MCPIzgJQUK6rfBh2UoxBjkmdiAW47Z46oEsBcly7iMhRyLsmtrh025mZY4Z83K+0y+ZFlsaj7eNaVq3EQJrJjmh0fvBSD/EKHv6dIVcoUzaW3LVgO8BHiEydIz2BsUQl6qxad8DBb3rDZAAAAAA';
+const PROFILE_AVATAR='UklGRgADAABXRUJQVlA4WAoAAAAgAAAA/wAA/wAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggEgEAAFAVAJ0BKgABAAE+bTaXSKQjIiEkP3gAgA2JZ27hdgEMwAaAD5AABugKGyRcsgobJFyyChskXLIKGyRcsgobJFyyChskXLHA3V2zXHccPmdPNFyxxEt2WVtm2AsgR27lgV00f1mXI8tUNilkbYFdNNUBY4iWFDYpZfCYqvTjIKEaOVrMuR3FbAh1A6D1TUAPGaZeHccPmdbrdbobFbAsgobJFyyChskXLIKGyRcsgobJFyAAAP7+as//q0PWk60n3PvYFPiXmEAqQhl+1iAAAbf/l7L/+sr9ljssfjAdbDmJagUtq4joQibwWjKGvagPb8TZGziTDwAJ1hYiJjwFlLIxFlQwy9lLIxFlQwgAAAAAAAA=';
 const GIF='R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const ROLE='UklGRhwDAABXRUJQVlA4WAoAAAAgAAAAPwAAPwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggLgEAANAIAJ0BKkAAQAA+bS6URiQioiEwGAkAgA2JZADTmXi7z+d/jN+KscA2wGh/5JqV4HtNe6H9UIYyb/YlI2xlW0ycjd71vPiKFpOyAtNyPcAA/ubO3/aWCprb9NDwkdn24EtUcWjfLQhTL6yVeJA9NKZVHtA2z4r+rMLQVdmPwOzhO9s6rrN/4MmavnqVEM/l4Ej68r0ZqWfMSCS2WOFsc4EhODysJztCUoMw8BujlgGh8h1QZfYLPZ/lXchhL6rD9aUxlEakgrvN6XBwb3t0YOrfx0/00740kiNE/k0aGRbT7fefKr/KXbAH4/DIt2xFuu6X5C/spFCqwhlwu/oCfjMLSZcLKLTVkvQE9DtMF2O11YPjtol8Z1R1BX33mcQ/yWQeU7GMtuHffAAAAAAA';
 
@@ -131,7 +132,7 @@ test('profiles, validated assets, server icon and invisible presence', {timeout:
   assert.equal((await profile({about:'x'},'bad-ticket')).status,403);
   assert.equal((await profile({avatar:'bm90IGFuIGltYWdl'})).status,400);
   const changed=nextState(host.ws);
-  const saved=await profile({about:'Автономный профиль',customStatus:'В игре',status:'away',avatarColor:'#123456',avatar:AVATAR,animatedAvatar:GIF});
+  const saved=await profile({about:'Автономный профиль',customStatus:'В игре',status:'away',avatarColor:'#123456',avatar:PROFILE_AVATAR,animatedAvatar:GIF});
   assert.equal(saved.status,200,saved.data.error);
   const hostState=await changed;
   const person=hostState.users.find(p=>p.identity===guest.identity);
@@ -145,12 +146,12 @@ test('profiles, validated assets, server icon and invisible presence', {timeout:
   const asset=await vc.request('/api/asset/'+person.avatar,undefined,{'X-VC-Password':vc.config.password});
   assert.equal(asset.status,200);
   assert.equal(asset.headers['content-type'],'image/webp');
-  assert.ok(asset.data.equals(Buffer.from(AVATAR,'base64')));
+  assert.ok(asset.data.equals(Buffer.from(PROFILE_AVATAR,'base64')));
   assert.equal((await vc.request('/api/manage',{ticket:guest.ticket,action:'serverIcon',icon:AVATAR})).status,403);
   assert.equal((await vc.request('/api/manage',{ticket:host.ticket,action:'serverIcon',icon:'bm90IGFuIGltYWdl'})).status,400);
   const iconState=nextState(host.ws);
   assert.equal((await vc.request('/api/manage',{ticket:host.ticket,action:'serverIcon',icon:AVATAR})).status,200);
-  assert.equal((await iconState).serverIcon,person.avatar);
+  assert.equal((await iconState).serverIcon,require('node:crypto').createHash('sha256').update(Buffer.from(AVATAR,'base64')).digest('hex')+'.webp');
 
   let hiddenState=nextState(host.ws);
   assert.equal((await profile({status:'invisible'})).status,200);

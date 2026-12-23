@@ -2,7 +2,7 @@ import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
 import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles, UserRound, Palette, Bell } from 'lucide-react';
 import type { ActiveDenoiserStatus } from '../audio/micPipeline';
-import type { DenoiserEngine, NetDiagnostics, ParticipantPresence, ServerSession, UserSettings } from '../types';
+import type { DenoiserEngine, NetDiagnostics, ServerSession, UserSettings } from '../types';
 import { ProfileSettings } from './ProfileSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { NotificationSettings } from './NotificationSettings';
@@ -12,7 +12,7 @@ interface SettingsModalProps {
   networkFirst: boolean;
   session: ServerSession;
   lobbyConnected: boolean;
-  profile?: ParticipantPresence;
+  voiceSession: ServerSession;
   backupCount: number;
   micLevel: number; // 0..100
   activeDenoiser: ActiveDenoiserStatus;
@@ -122,7 +122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   networkFirst,
   session,
   lobbyConnected,
-  profile,
+  voiceSession,
   backupCount,
   micLevel,
   activeDenoiser,
@@ -579,8 +579,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <div className="connection-details">
                   <div>Список комнат <strong>{lobbyConnected ? 'Доступен' : 'Нет связи'}</strong></div>
-                  <div>Соединение <strong>{session.protocolVersion >= 2 ? 'HTTPS / WSS' : 'HTTP · старый сервер'}</strong></div>
-                  <div>TURN/TLS <strong>{session.turn ? 'Настроен на сервере' : 'Не настроен'}</strong></div>
+                  <div>Соединение <strong>{voiceSession.protocolVersion >= 2 ? 'HTTPS / WSS' : 'HTTP · старый сервер'}</strong></div>
+                  <div>TURN/TLS <strong>{voiceSession.turn ? 'Настроен на сервере' : 'Не настроен'}</strong></div>
                   <div>Резервных серверов <strong>{backupCount}</strong></div>
                   <p className="help-text">Резерв выбирается звёздочкой при входе. Микрофон на резерве выключен.</p>
                 </div>
@@ -630,7 +630,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
-            {tab === 'profile' && <ProfileSettings settings={settings} profile={profile} session={session} onChange={onChange}/>}
+            {tab === 'profile' && <ProfileSettings settings={settings} session={session} onChange={onChange}/>}
             {tab === 'appearance' && <AppearanceSettings settings={settings} onChange={onChange}/>}
             {tab === 'notifications' && <NotificationSettings settings={settings} onChange={onChange}/>}
           </div>

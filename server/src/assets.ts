@@ -6,7 +6,7 @@ import type { ServerConfig } from './config.js';
 export type AssetKind = 'avatar' | 'server' | 'role' | 'banner' | 'gif';
 
 const limits = {
-  avatar: { width: 128, height: 128, bytes: 20 * 1024 },
+  avatar: { width: 256, height: 256, bytes: 64 * 1024 },
   server: { width: 128, height: 128, bytes: 20 * 1024 },
   role: { width: 64, height: 64, bytes: 20 * 1024 },
   banner: { width: 960, height: 240, bytes: 100 * 1024 },

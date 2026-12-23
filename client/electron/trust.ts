@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { isIPv4 } from 'node:net';
+import { connect, createServer, isIPv4 } from 'node:net';
 import tls from 'node:tls';
 import { networkInterfaces } from 'node:os';
 
@@ -55,10 +55,66 @@ function checkPin(url: URL, pin: string, domain?: string, timeout = 5500) {
   });
 }
 
-// Electron verifies certificates by host, not port. Bind a host to one trust policy per run
-// so a second invitation cannot silently replace a previously verified identity.
-export function installServerTrust(session: Session) {
+function loopbackOrigin(pin: string, port: number) {
+  // Keep DNS labels below 64 bytes. Chromium resolves *.localhost internally.
+  return new URL('https://spoke-' + pin.slice(0, 32) + '.' + pin.slice(32) + '.localhost:' + port);
+}
+
+// Only needed for a second certificate on the same remote IPv4. Chromium's
+// certificate verifier has no port parameter. Forward opaque TLS bytes to the
+// already verified fixed endpoint, preserving end-to-end pinning and direct ICE.
+function forwardTls(address: string, port: number): Promise<{ port: number; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const sockets = new Set<import('node:net').Socket>();
+    const listener = createServer(client => {
+      sockets.add(client);
+      const peer = connect({ host: address, port });
+      const close = () => { sockets.delete(client); peer.destroy(); client.destroy(); };
+      client.on('error', close).on('close', close);
+      peer.on('error', close).on('close', close);
+      client.pipe(peer).pipe(client);
+    });
+    listener.maxConnections = 16;
+    listener.unref();
+    listener.on('error', reject);
+    listener.listen(0, '127.0.0.1', () => {
+      const bound = listener.address();
+      if (bound && typeof bound !== 'string') resolve({ port: bound.port, close() {
+        listener.close();
+        for (const client of sockets) client.destroy();
+      } });
+      else { listener.close(); reject(new Error('Не удалось создать локальное соединение.')); }
+    });
+  });
+}
+
+// Never relax Chromium's hostname policy to accept another server's certificate.
+export function installServerTrust(session: Session, localPort: (fingerprint: string) => number | undefined) {
   const policies = new Map<string, { pin: string; confirmed: boolean }>();
+  const origins = new Set<string>();
+  const forwarded = new Map<string, ReturnType<typeof forwardTls>>();
+  const remotePins = new Map<string, string>();
+  let retained: string[] = [];
+  const timers = new Map<string, NodeJS.Timeout>();
+  function scheduleRelease(key: string, origin: string, close: () => void) {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    if (retained.includes(origin)) return;
+    // Allow time for login or a one-off voice probe to finish.
+    timers.set(key, setTimeout(() => {
+      close();
+      forwarded.delete(key);
+      timers.delete(key);
+      origins.delete(origin);
+    }, 30_000).unref());
+  }
+  const retain = (urls: string[]) => {
+    retained = urls;
+    for (const [key, connection] of forwarded) {
+      void connection.then(({ port, close }) =>
+        scheduleRelease(key, loopbackOrigin(remotePins.get(key)!, port).origin, close), () => {});
+    }
+  };
   session.setCertificateVerifyProc(({ hostname, certificate }, done) => {
     const policy = policies.get(hostname);
     if (!policy?.pin) return done(-3); // Chromium PKI, including normal public HTTPS domains.
@@ -71,11 +127,31 @@ export function installServerTrust(session: Session) {
     } catch { /* malformed peer certificate */ }
     done(-2);
   });
-  const bind = (hostname: string, pin: string) => {
-    const known = policies.get(hostname);
-    if (known?.pin === pin) return;
-    if (known) throw new Error('Сертификат сервера изменился. Уточните адрес у хоста и перезапустите Spoke.');
-    policies.set(hostname, { pin, confirmed: !pin });
+  const bind = (url: URL, pin: string) => {
+    const known = policies.get(url.hostname);
+    if (known && known.pin !== pin) throw new Error('Сертификат сервера изменился. Уточните адрес у хоста и перезапустите Spoke.');
+    if (!known) policies.set(url.hostname, { pin, confirmed: !pin });
+    origins.add(url.origin);
+    return url.origin;
+  };
+  const route = async (url: URL, pin: string) => {
+    const key = url.origin;
+    const known = policies.get(url.hostname);
+    if (remotePins.has(key) && remotePins.get(key) !== pin) {
+      throw new Error('Сертификат сервера изменился. Уточните адрес у хоста.');
+    }
+    if (!known || known.pin === pin || !pin || !isIPv4(url.hostname) || origins.has(key)) return bind(url, pin);
+    let connection = forwarded.get(key);
+    if (!connection) {
+      remotePins.set(key, pin);
+      connection = forwardTls(url.hostname, Number(url.port || 443));
+      forwarded.set(key, connection);
+      void connection.catch(() => forwarded.delete(key));
+    }
+    const { port, close } = await connection;
+    const origin = bind(loopbackOrigin(pin, port), pin);
+    scheduleRelease(key, origin, close);
+    return origin;
   };
   const prepare = async (base: string, fingerprint = '', lan?: string) => {
     const url = new URL(base);
@@ -84,6 +160,16 @@ export function installServerTrust(session: Session) {
         (!isIPv4(url.hostname) && url.hostname !== 'localhost')))) {
       throw new Error('Проверьте адрес и отпечаток в приглашении.');
     }
+    // Chromium keys certificate verification by hostname alone. Each local server
+    // gets its own loopback-only name, never used in invites or saved addresses.
+    const port = fingerprint && localPort(fingerprint);
+    if (port || (fingerprint && ['localhost', '127.0.0.1'].includes(url.hostname))) {
+      const local = new URL('https://127.0.0.1');
+      local.port = String(port || url.port || 443);
+      await checkPin(local, fingerprint);
+      return bind(loopbackOrigin(fingerprint, Number(local.port || 443)), fingerprint);
+    }
+    if (url.hostname.endsWith('.localhost')) throw new Error('Используйте исходное приглашение сервера.');
     const domain = !isIPv4(url.hostname) && url.hostname !== 'localhost' ? url.hostname : undefined;
     // Prefer a matching local network, then a shared overlay, finally the original address.
     const options = typeof lan === 'string' ? [...new Set(lan.split(',').slice(0, 6))] : [];
@@ -94,13 +180,11 @@ export function installServerTrust(session: Session) {
       try {
         // Same address ranges are common in unrelated homes. No HTTP or password before verification.
         const pin = await checkPin(local, fingerprint, domain, 1500);
-        bind(address, pin);
-        return local.origin;
+        return await route(local, pin);
       } catch { /* unreachable, another household or stale DHCP lease: try the original host */ }
     }
     if (fingerprint) await checkPin(url, fingerprint);
-    bind(url.hostname, fingerprint);
-    return base;
+    return route(url, fingerprint);
   };
-  return { prepare, trusted: (host: string) => policies.get(host)?.confirmed === true };
+  return { prepare, retain, trusted: (url: URL) => origins.has(url.origin) && policies.get(url.hostname)?.confirmed === true };
 }

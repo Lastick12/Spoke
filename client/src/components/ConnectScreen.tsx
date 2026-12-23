@@ -1,14 +1,19 @@
 import { version } from '../../package.json';
-import { HostDialog, useHosts } from './HostPanel';
+import { HostDialog } from './HostPanel';
 import { SignalScene } from './SignalScene';
 import { Dialog } from './Dialog';
+import { initials, type Library } from './ServerRail';
+import { hostKey, savedKey, sameServer } from '../servers';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Headphones, Loader2, LockKeyhole,
-  Pencil, Play, Plus, Radio, Server, Settings2, Star, Trash2, X } from 'lucide-react';
+  Mic, MicOff, MonitorOff, HeadphoneOff, Pencil, PhoneOff, Play, Plus, Pin, Server, Settings2, Square, Star, Trash2, X } from 'lucide-react';
 import { normalizeServerUrl, parseInviteString } from '../settings';
 import { checkVoice } from '../network/checkVoice';
 import { describeConnectionError, fallbackServers, login, ServerError, type Access, type Login } from '../network/endpoints';
-import type { HostStatus, SavedServer, TransportMode, UserSettings } from '../types';
+import type { HostStatus, SavedServer, ServerSession, TransportMode, UserSettings } from '../types';
+import { Avatar } from './Avatar';
+import { ProfileSettings } from './ProfileSettings';
+import { encodedDataUrl } from '../imageAssets';
 
 interface Props {
   settings: UserSettings;
@@ -16,16 +21,28 @@ interface Props {
   onSavedChange: (servers: SavedServer[]) => void;
   onPreferences: (preferences: Partial<UserSettings>) => void;
   onConnected: (result: Login, preferences: Partial<UserSettings>, backup: boolean) => void;
+  activeSession?: ServerSession | null;
+  activeCall?: {
+    roomName?: string | null;
+    connectionLabel: string;
+    muted: boolean;
+    deafened: boolean;
+    onToggleMute: () => void;
+    onToggleDeafen: () => void;
+    onLeaveVoice: () => void;
+    onStopStream?: () => void;
+  };
+  onReturnToServer?: () => void;
+  library: Library;
+  navigationError: string;
+  onAddOpened: () => void;
+  initialAddOpen?: boolean;
 }
 
-function initials(label: string) {
-  const words = label.trim().split(/\s+/).filter(Boolean);
-  return (words.length > 1 ? words[0][0] + words[1][0] : label.slice(0, 2) || 'SP').toUpperCase();
-}
-
-export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, onSavedChange, onPreferences, onConnected }) => {
+export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, onSavedChange, onPreferences, onConnected,
+  activeSession, activeCall, onReturnToServer, library, onAddOpened, navigationError, initialAddOpen = false }) => {
   const { savedServers } = settings;
-  const hosts = useHosts();
+  const { hosts, entries, ask, context, togglePin, isPinned } = library;
   const [access, setAccess] = useState<Access>({
     address: settings.serverAddress, password: settings.password, fingerprint: settings.fingerprint,
     lan: settings.lan, mediaKey: settings.mediaKey,
@@ -36,15 +53,19 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
   const [busy, setBusy] = useState<'test' | 'connect' | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const [addMode, setAddMode] = useState<'choice' | 'join' | null>(null);
+  const [addMode, setAddMode] = useState<'choice' | 'join' | null>(initialAddOpen ? 'choice' : null);
   const [hostDialog, setHostDialog] = useState<string | 'new' | null>(null);
-  const [nameOpen, setNameOpen] = useState(!settings.displayName.trim());
-  const [nameDraft, setNameDraft] = useState(settings.displayName);
+  const [profileOpen, setProfileOpen] = useState(!settings.displayName.trim());
+  useEffect(() => {
+    if (initialAddOpen) { setAddMode('choice'); onAddOpened(); }
+  }, [initialAddOpen]);
   const [selected, setSelected] = useState('');
   const controller = useRef<AbortController>();
   const addressField = useRef<HTMLInputElement>(null);
   const base = normalizeServerUrl(access.address);
   const secure = base.startsWith('https://');
+  const isCurrent = (address: string, fingerprint?: string) =>
+    !!activeSession && sameServer({ address, fingerprint }, activeSession);
 
   function cancel() {
     controller.current?.abort();
@@ -92,8 +113,7 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
   async function run(kind: 'test' | 'connect', startup = false, target = access) {
     cancel();
     if (kind === 'connect' && !settings.displayName.trim()) {
-      setNameDraft('');
-      setNameOpen(true);
+      setProfileOpen(true);
       return;
     }
     if (!target.address.trim()) return setError('Вставьте приглашение или укажите адрес.');
@@ -129,7 +149,10 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
         result = found;
         backup = true;
       }
-      if (!signal.aborted) onConnected(result, preferences, backup);
+      if (!signal.aborted) {
+        if (activeSession && sameServer(result.session, activeSession)) onReturnToServer?.();
+        else onConnected(result, preferences, backup);
+      }
     } catch (reason) {
       if (!signal.aborted) {
         setNote('');
@@ -141,28 +164,13 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
   }
 
   useEffect(() => {
-    if (allowAutoConnectNow && settings.autoConnect && settings.displayName.trim() && settings.serverAddress && settings.password) {
+    if (!activeSession && allowAutoConnectNow && settings.autoConnect && settings.displayName.trim() && settings.serverAddress && settings.password) {
       void run('connect', true);
     }
     return () => controller.current?.abort();
     // Automatic connection is evaluated only once at startup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    let changed = false;
-    const next = savedServers.map(server => {
-      if (server.hostId) return server;
-      const host = hosts.find(candidate => {
-        const invite = parseInviteString(candidate.ownerInvite || candidate.invite || '');
-        return invite && (invite.address === normalizeServerUrl(server.address) || Boolean(server.fingerprint && invite.fingerprint === server.fingerprint));
-      });
-      if (!host) return server;
-      changed = true;
-      return { ...server, hostId: host.id };
-    });
-    if (changed) onSavedChange(next);
-  }, [hosts, savedServers, onSavedChange]);
 
   const startHost = async (host: HostStatus) => {
     setSelected('host:' + host.id);
@@ -173,45 +181,30 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
   const useHost = (host: HostStatus) => {
     const invite = parseInviteString(host.ownerInvite || host.invite || '');
     if (!invite) return setError('Приглашение появится после запуска сервера.');
+    if (isCurrent(invite.address, invite.fingerprint)) return onReturnToServer?.();
     setSelected('host:' + host.id);
     void run('connect', false, { ...invite, hostId: host.id });
   };
   const connectSaved = (server: SavedServer) => {
+    if (isCurrent(server.address, server.fingerprint)) return onReturnToServer?.();
     setSelected('server:' + server.id);
     void run('connect', false, server);
   };
-  const ownRows = hosts.map(host => {
-    const invite = parseInviteString(host.ownerInvite || host.invite || '');
-    const saved = savedServers.find(server => server.hostId === host.id) || (invite && savedServers.find(server =>
-      normalizeServerUrl(server.address) === invite.address || Boolean(server.fingerprint && server.fingerprint === invite.fingerprint)));
-    return { host, saved };
-  });
-  const linked = new Set(ownRows.flatMap(row => row.saved ? [row.saved.id] : []));
-  const remoteRows = savedServers.filter(server => !linked.has(server.id) && !hosts.some(host => host.id === server.hostId));
+  const ownRows = hosts.map(host => ({ host, saved: entries.get(hostKey(host.id))?.saved }));
+  const remoteRows = savedServers.filter(server => !server.hostId || !entries.get(savedKey(server))?.host);
+  const pinButton = (key: string) => <button type="button" className="icon-btn server-pin" aria-pressed={isPinned(key)}
+    title={isPinned(key) ? 'Убрать с панели' : 'Закрепить на панели'} onClick={() => togglePin(key)}>
+    <Pin size={16} fill={isPinned(key) ? 'currentColor' : 'none'}/>
+  </button>;
   const toggleFallback = (server: SavedServer) => onSavedChange(savedServers.map(item =>
     item.id === server.id ? { ...item, fallback: !item.fallback } : item));
-  const forget = (server: SavedServer) => onSavedChange(savedServers.filter(item => item.id !== server.id));
   const closeHostDialog = () => setHostDialog(null);
   const useHostInvite = (invite: string, hostId: string) => {
     closeHostDialog();
     const parsed = parseInviteString(invite);
     if (parsed) void run('connect', false, { ...parsed, hostId });
   };
-
-  return <main className="connect-shell hub-shell">
-    <nav className="hub-rail" aria-label="Серверы">
-      <div className="hub-logo" title={`Spoke ${version}`}><Radio size={23}/></div>
-      <div className="rail-divider"/>
-      {ownRows.map(({ host, saved }) => <button type="button" key={host.id} className={`${selected === 'host:' + host.id ? 'active' : ''} ${host.phase === 'running' ? 'online' : ''}`}
-        title={`${host.name || 'Мой сервер'} · ${host.phase === 'running' ? 'работает' : 'на этом ПК'}`}
-        onClick={() => host.phase === 'running' ? useHost(host) : host.phase === 'idle' || host.phase === 'error' ? void startHost(host) : undefined}>
-        {initials(host.name || saved?.label || 'Мой сервер')}<i className="hub-own-mark"/>
-      </button>)}
-      {remoteRows.map(server => <button type="button" key={server.id} className={selected === 'server:' + server.id ? 'active' : ''}
-        title={server.label} onClick={() => connectSaved(server)}>{initials(server.label)}</button>)}
-      <button type="button" className="hub-add" title="Добавить сервер" onClick={() => { cancel(); setAddMode('choice'); }}><Plus size={23}/></button>
-    </nav>
-
+  return <>
     <section className="hub-content">
       <header className="hub-header">
         <div><h1>Серверы</h1><p>Выберите сервер или запустите свой</p></div>
@@ -224,10 +217,13 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
           <p>Подключитесь по приглашению друга или создайте сервер на этом компьютере.</p>
           <button className="btn-primary" onClick={() => setAddMode('choice')}><Plus size={17}/>Добавить сервер</button>
         </div>}
+        {ownRows.length > 0 && <h2 className="hub-section">Мои серверы</h2>}
         {ownRows.map(({ host, saved }) => {
+          const key = hostKey(host.id);
+          const entry = entries.get(key)!;
           const working = host.phase === 'starting' || host.phase === 'stopping';
           const running = host.phase === 'running';
-          return <div className={`hub-server-row server-choice ${running ? 'running' : ''} ${selected === 'host:' + host.id ? 'chosen' : ''}`} key={host.id}>
+          return <div className={`hub-server-row server-choice ${running ? 'running' : ''} ${selected === 'host:' + host.id ? 'chosen' : ''}`} key={host.id} onContextMenu={e => context(e, key)}>
             <button type="button" className="server-pick" disabled={working || busy === 'connect'}
               onClick={() => running ? useHost(host) : void startHost(host)}>
               <span className="saved-server-icon">{initials(host.name || saved?.label || 'Мой сервер')}<i className="hub-own-mark"/></span>
@@ -240,15 +236,18 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
               </button> : <button type="button" className="btn-primary btn-xs hub-host-action host-resume" disabled={busy === 'connect'} onClick={() => void startHost(host)}>
                 <Play size={14}/>Запустить
               </button>}
-              <button type="button" className="icon-btn" title="Настройки и приглашение" onClick={() => setHostDialog(host.id)}><Settings2 size={17}/></button>
+              {running && <button type="button" className="icon-btn hub-stop-host" title="Остановить сервер" onClick={() => ask(entry, 'stop')}><Square size={15}/></button>}
+              <button type="button" className="icon-btn" title="Настройки и приглашение" onClick={() => library.edit(host.id)}><Settings2 size={17}/></button>
               {saved?.address.startsWith('https://') && <button type="button" className={`icon-btn spare ${saved.fallback ? 'marked' : ''}`}
                 title={saved.fallback ? 'Убрать из резерва' : 'Использовать как резервный сервер'} aria-pressed={Boolean(saved.fallback)}
                 onClick={() => toggleFallback(saved)}><Star size={16} fill={saved.fallback ? 'currentColor' : 'none'}/></button>}
-              {saved && <button type="button" className="icon-btn forget" title="Забыть вход на этом устройстве" onClick={() => forget(saved)}><Trash2 size={15}/></button>}
+              {pinButton(key)}
+              <button type="button" className="icon-btn host-delete" disabled={working} title="Удалить сервер" onClick={() => ask(entry, 'delete')}><Trash2 size={16}/></button>
             </div>
           </div>;
         })}
-        {remoteRows.map(server => <div className={`hub-server-row server-choice ${selected === 'server:' + server.id ? 'chosen' : ''}`} key={server.id}>
+        {remoteRows.length > 0 && <h2 className="hub-section">Добавленные серверы</h2>}
+        {remoteRows.map(server => <div onContextMenu={e => context(e, savedKey(server))} className={`hub-server-row server-choice ${selected === 'server:' + server.id ? 'chosen' : ''}`} key={server.id}>
           <button type="button" className="server-pick" disabled={busy === 'connect'} onClick={() => connectSaved(server)}>
             <span className="saved-server-icon">{initials(server.label)}</span>
             <strong>{server.label}</strong><small>{server.address.replace(/^https:\/\//, '')}</small>
@@ -258,18 +257,38 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
             {server.address.startsWith('https://') && <button type="button" className={`icon-btn spare ${server.fallback ? 'marked' : ''}`}
               title={server.fallback ? 'Убрать из резерва' : 'Использовать как резервный сервер'} aria-pressed={Boolean(server.fallback)}
               onClick={() => toggleFallback(server)}><Star size={16} fill={server.fallback ? 'currentColor' : 'none'}/></button>}
-            <button type="button" className="icon-btn forget" title="Забыть сервер" onClick={() => forget(server)}><Trash2 size={15}/></button>
+            {pinButton(savedKey(server))}
+            <button type="button" className="icon-btn forget" title="Забыть сервер" onClick={() => ask(entries.get(savedKey(server))!, 'forget')}><Trash2 size={15}/></button>
           </div>
         </div>)}
       </div>
       {busy === 'connect' && <div className="hub-feedback" role="status"><Loader2 size={17} className="spin"/>{note || 'Подключаюсь…'}<button className="link-btn" onClick={cancel}>Отменить</button></div>}
-      {error && !addMode && !hostDialog && <div className="error-box hub-error" role="alert"><AlertCircle size={16}/><span>{error}</span></div>}
-      <footer className="hub-footer">
-        <button type="button" className="hub-profile" onClick={() => { setNameDraft(settings.displayName); setNameOpen(true); }}>
-          <span className="hub-profile-avatar" style={{ background: settings.avatarColor }}>{initials(settings.displayName || '?')}</span>
-          <span><strong>{settings.displayName}</strong><small>Имя профиля</small></span><Pencil size={15}/>
+      {(error || navigationError) && !addMode && !hostDialog && <div className="error-box hub-error" role="alert"><AlertCircle size={16}/><span>{error || navigationError}</span></div>}
+      {activeSession && activeCall && <div className="hub-active-call">
+        <button type="button" className="hub-call-return" onClick={onReturnToServer}>
+          <span className="hub-call-signal"><Activity size={17}/></span>
+          <span><strong>{activeCall.roomName || activeSession.serverName}</strong><small>{activeCall.connectionLabel} · {activeSession.serverName}</small></span>
+          <ChevronRight size={17}/>
         </button>
-        <p><Server size={14}/>Свои серверы останавливаются при полном выходе из Spoke.</p>
+        {activeCall.roomName && <div className="hub-call-controls">
+          {activeCall.onStopStream && <button type="button" className="btn-danger btn-xs" title="Остановить показ экрана" onClick={activeCall.onStopStream}><MonitorOff size={16}/>Стоп</button>}
+          <button type="button" className={`icon-btn ${activeCall.muted ? 'danger' : ''}`} title={activeCall.muted ? 'Включить микрофон' : 'Выключить микрофон'} onClick={activeCall.onToggleMute}>{activeCall.muted ? <MicOff size={17}/> : <Mic size={17}/>}</button>
+          <button type="button" className={`icon-btn ${activeCall.deafened ? 'danger' : ''}`} title={activeCall.deafened ? 'Включить звук' : 'Выключить звук'} onClick={activeCall.onToggleDeafen}>{activeCall.deafened ? <HeadphoneOff size={17}/> : <Headphones size={17}/>}</button>
+          <button type="button" className="icon-btn danger" title="Отключиться от голоса" onClick={activeCall.onLeaveVoice}><PhoneOff size={17}/></button>
+        </div>}
+      </div>}
+      <footer className="hub-footer">
+        <button type="button" className="hub-profile" onClick={() => setProfileOpen(true)}>
+          <Avatar
+            person={{
+              identity: settings.identity, name: settings.displayName,
+              avatarColor: settings.avatarColor, status: settings.profileStatus,
+            }}
+            customSrc={settings.globalProfile?.avatar ? encodedDataUrl(settings.globalProfile.avatar) : null}
+            session={activeSession || null} className="hub-profile-avatar" showStatus/>
+          <span><strong>{settings.displayName}</strong><small>Редактировать профиль</small></span><Pencil size={15}/>
+        </button>
+        <p><Server size={14}/>{activeSession ? 'Текущий сервер остаётся подключённым в хабе.' : 'Свои серверы останавливаются при полном выходе из Spoke.'}</p>
       </footer>
     </section>
 
@@ -326,22 +345,13 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
     </Dialog>}
 
     {hostDialog && <HostDialog hostId={hostDialog === 'new' ? undefined : hostDialog} onClose={closeHostDialog} onUse={useHostInvite}/>}
-    {nameOpen && <Dialog onClose={() => { if (settings.displayName.trim()) setNameOpen(false); }}>
-      <section className="modal name-dialog">
-        <header className="modal-header"><h2 id="dialog-title">Как вас называть?</h2>{settings.displayName.trim() && <button className="icon-btn" onClick={() => setNameOpen(false)} title="Закрыть"><X size={18}/></button>}</header>
-        <form className="modal-body host-form" onSubmit={event => {
-          event.preventDefault();
-          const displayName = nameDraft.trim();
-          if (!displayName) return;
-          onPreferences({ displayName });
-          setNameOpen(false);
-        }}>
-          <p className="help-text">Это имя увидят участники серверов. Его можно изменить позже.</p>
-          <label className="field"><span>Отображаемое имя</span><input type="text" value={nameDraft} maxLength={32} autoFocus
-            placeholder="Ваше имя" onChange={event => setNameDraft(event.target.value)}/></label>
-          <button className="btn-primary" type="submit" disabled={!nameDraft.trim()}>Продолжить</button>
-        </form>
+    {profileOpen && <Dialog onClose={() => { if (settings.displayName.trim()) setProfileOpen(false); }}>
+      <section className="modal name-dialog profile-hub-dialog">
+        <header className="modal-header"><div><h2 id="dialog-title">Ваш профиль</h2><p>Имя, оформление и статус для серверов Spoke</p></div>
+          {settings.displayName.trim() && <button type="button" className="icon-btn" onClick={() => setProfileOpen(false)} title="Закрыть"><X size={18}/></button>}</header>
+        <div className="modal-body"><ProfileSettings settings={settings} session={activeSession || null}
+          onChange={onPreferences} onSaved={() => setProfileOpen(false)}/></div>
       </section>
     </Dialog>}
-  </main>;
+  </>;
 };

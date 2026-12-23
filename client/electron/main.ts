@@ -7,6 +7,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   protocol,
   session,
@@ -79,45 +80,14 @@ let currentHotkeys: HotkeyConfig = {
 let pttPressed = false;
 let uiohookStarted = false;
 
-function buildAppIcon(rgb: [number, number, number]): Electron.NativeImage {
-  const size = 32;
-  const buf = Buffer.alloc(size * size * 4);
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const [r, g, b] = rgb;
+function buildAppIcon(): Electron.NativeImage {
+  return nativeImage.createFromPath(path.join(__dirname, '../assets/icons/app-64.png'));
+}
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const idx = (y * size + x) * 4;
-      if (dist <= 14.2) {
-        // Inner white mic dot ring
-        const isRing = dist >= 5.2 && dist <= 7.8;
-        const isDot = dist <= 2.7;
-        if (isRing || isDot) {
-          // BGRA order on Windows
-          buf[idx] = 255;
-          buf[idx + 1] = 255;
-          buf[idx + 2] = 255;
-          buf[idx + 3] = 255;
-        } else {
-          buf[idx] = b;
-          buf[idx + 1] = g;
-          buf[idx + 2] = r;
-          buf[idx + 3] = 255;
-        }
-      } else if (dist <= 15.2) {
-        const alpha = Math.max(0, Math.min(255, Math.round((15.2 - dist) * 255)));
-        buf[idx] = b;
-        buf[idx + 1] = g;
-        buf[idx + 2] = r;
-        buf[idx + 3] = alpha;
-      }
-    }
-  }
-  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+function buildTrayIcon(): Electron.NativeImage {
+  const scheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+  const state = trayState.deafened || trayState.muted ? 'muted' : trayState.inVoice ? 'active' : 'idle';
+  return nativeImage.createFromPath(path.join(__dirname, `../assets/icons/tray-${scheme}-${state}-32.png`));
 }
 
 function showMainWindow(): void {
@@ -129,12 +99,7 @@ function showMainWindow(): void {
 
 function refreshTray(): void {
   if (!tray) return;
-  const color: [number, number, number] = trayState.deafened || trayState.muted
-    ? [239, 68, 68]
-    : trayState.inVoice
-      ? [34, 197, 94]
-      : [88, 101, 242];
-  tray.setImage(buildAppIcon(color));
+  tray.setImage(buildTrayIcon());
 
   const statusLine = trayState.inVoice
     ? `В комнате: ${trayState.roomName || 'Голос'}${trayState.deafened ? ' (звук выкл.)' : trayState.muted ? ' (микрофон выключен)' : ''}`
@@ -172,7 +137,8 @@ function refreshTray(): void {
 
 function initTray(): void {
   if (tray) return;
-  tray = new Tray(buildAppIcon([88, 101, 242]));
+  tray = new Tray(buildTrayIcon());
+  nativeTheme.on('updated', refreshTray);
   tray.on('click', () => showMainWindow());
   tray.on('double-click', () => showMainWindow());
   refreshTray();
@@ -438,7 +404,7 @@ function createWindow(): void {
     minHeight: 600,
     backgroundColor: '#0e1117',
     autoHideMenuBar: true,
-    icon: buildAppIcon([88, 101, 242]),
+    icon: buildAppIcon(),
     title: 'Spoke - Голосовой чат',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -469,7 +435,7 @@ function createWindow(): void {
           minHeight: 260,
           backgroundColor: '#07090d',
           autoHideMenuBar: true,
-          icon: buildAppIcon([88, 101, 242]),
+          icon: buildAppIcon(),
           webPreferences: {
             contextIsolation: true,
             nodeIntegration: false, sandbox: true,
@@ -536,7 +502,10 @@ if (!gotLock) {
       return handler(event, ...args);
     });
     const hosting = installHost(() => mainWindow, handle);
-    const trustEndpoint = installServerTrust(session.defaultSession);
+    const trustEndpoint = installServerTrust(session.defaultSession, hosting.localPort);
+    handle('server:retain', (_, urls: string[]) => {
+      if (Array.isArray(urls) && urls.length <= 2 && urls.every(url => typeof url === 'string')) trustEndpoint.retain(urls);
+    });
     handle('server:trust', (event, base: string, fingerprint?: string, lan?: string) => {
       if (event.sender !== mainWindow?.webContents) throw new Error('Недоступно в дочернем окне.');
       return trustEndpoint.prepare(base, fingerprint, lan);
@@ -687,7 +656,7 @@ if (!gotLock) {
         applying = true;
         try {
           const endpoint = new URL(payload.packageUrl);
-          if (endpoint.protocol !== 'https:' || !trustEndpoint.trusted(endpoint.hostname) ||
+          if (endpoint.protocol !== 'https:' || !trustEndpoint.trusted(endpoint) ||
               endpoint.pathname !== '/api/update/package' || endpoint.search || endpoint.username || endpoint.password) {
             throw new Error('Неверный адрес обновления.');
           }
