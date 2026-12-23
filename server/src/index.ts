@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.8.5',
+    version: '1.8.6',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };

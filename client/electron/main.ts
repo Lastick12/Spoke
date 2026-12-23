@@ -14,7 +14,7 @@ import {
   safeStorage,
   Tray,
 } from 'electron';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -708,11 +708,23 @@ if (!gotLock) {
           const stamp = crypto.randomUUID();
           const zipPath = path.join(os.tmpdir(), `vc-patch-${stamp}.zip`);
           const psPath = path.join(os.tmpdir(), `vc-apply-${stamp}.ps1`);
+          const cfgPath = path.join(os.tmpdir(), `vc-apply-${stamp}.json`);
           fs.writeFileSync(zipPath, buf, { flag: 'wx' });
 
           const appDir = path.resolve(__dirname, '..');
           const exePath = app.getPath('exe');
           fs.writeFileSync(psPath, installerScript, { encoding: 'utf8', flag: 'wx' });
+          fs.writeFileSync(
+            cfgPath,
+            JSON.stringify({
+              ParentPid: process.pid,
+              ZipPath: zipPath,
+              AppDir: appDir,
+              ExePath: exePath,
+              ExpectedSha: payload.manifest.sha256,
+            }),
+            { encoding: 'utf8', flag: 'wx' },
+          );
 
           const psExe = path.join(
             process.env.SystemRoot || 'C:\\Windows',
@@ -722,38 +734,26 @@ if (!gotLock) {
             'powershell.exe',
           );
 
-          const helper = spawn(
-            psExe,
-            [
-              '-NoProfile',
-              '-ExecutionPolicy',
-              'Bypass',
-              '-WindowStyle',
-              'Hidden',
-              '-File',
-              psPath,
-              '-ParentPid',
-              String(process.pid),
-              '-ZipPath',
-              zipPath,
-              '-AppDir',
-              appDir,
-              '-ExePath',
-              exePath,
-              '-ExpectedSha',
-              payload.manifest.sha256,
-            ],
-            {
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: true,
-            },
-          );
+          // Launch via Start-Process so the updater detaches through ShellExecuteEx and survives app.quit() on Windows.
+          const launcher =
+            "Start-Process -FilePath $env:SPOKE_PS_EXE -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$env:SPOKE_PS_FILE,'-ConfigPath',$env:SPOKE_CFG_FILE)";
           await new Promise<void>((resolve, reject) => {
-            helper.once('spawn', resolve);
-            helper.once('error', reject);
+            execFile(
+              psExe,
+              ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', launcher],
+              {
+                windowsHide: true,
+                timeout: 15000,
+                env: {
+                  ...process.env,
+                  SPOKE_PS_EXE: psExe,
+                  SPOKE_PS_FILE: psPath,
+                  SPOKE_CFG_FILE: cfgPath,
+                },
+              },
+              (err) => (err ? reject(err) : resolve()),
+            );
           });
-          helper.unref();
 
           isQuitting = true;
           stopActiveLoopback();

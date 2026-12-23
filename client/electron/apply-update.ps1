@@ -1,14 +1,12 @@
 param(
-  [int]$ParentPid, [string]$ZipPath, [string]$AppDir, [string]$ExePath, [string]$ExpectedSha
+  [string]$ConfigPath,
+  [int]$ParentPid = 0,
+  [string]$ZipPath = '',
+  [string]$AppDir = '',
+  [string]$ExePath = '',
+  [string]$ExpectedSha = ''
 )
 $ErrorActionPreference = 'Stop'
-$exeFull = [IO.Path]::GetFullPath($ExePath)
-$exeName = [IO.Path]::GetFileName($exeFull)
-$root = [IO.Path]::GetFullPath((Split-Path -Parent $exeFull))
-$resources = [IO.Path]::Combine($root, 'resources')
-$operation = [guid]::NewGuid().ToString('N')
-$next = Join-Path $resources "vc-next-$operation"
-$previous = Join-Path $resources "vc-previous-$operation"
 $log = Join-Path $env:TEMP 'vc-update.log'
 
 function Write-VCUpdateLog([string]$Message) {
@@ -75,17 +73,42 @@ function Remove-OldUpdateDirs([string]$ResourcesDir, [string]$KeepPrevious) {
     }
 }
 
-if ([IO.Path]::GetFullPath($AppDir) -ne [IO.Path]::Combine($resources, 'app')) { throw 'Unexpected app path' }
+$exeFull = ''
+$root = ''
+$next = ''
+$previous = ''
 $oldMoved = $false
 $installed = $false
+
 try {
-  Wait-Process -Id $ParentPid -Timeout 15 -ErrorAction SilentlyContinue
-  if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
-    Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
-    Wait-Process -Id $ParentPid -Timeout 5 -ErrorAction SilentlyContinue
+  if ($ConfigPath) {
+    $cfg = [IO.File]::ReadAllText($ConfigPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $ParentPid = [int]$cfg.ParentPid
+    $ZipPath = [string]$cfg.ZipPath
+    $AppDir = [string]$cfg.AppDir
+    $ExePath = [string]$cfg.ExePath
+    $ExpectedSha = [string]$cfg.ExpectedSha
+  }
+
+  $exeFull = [IO.Path]::GetFullPath($ExePath)
+  $exeName = [IO.Path]::GetFileName($exeFull)
+  $root = [IO.Path]::GetFullPath((Split-Path -Parent $exeFull))
+  $resources = [IO.Path]::Combine($root, 'resources')
+  $operation = [guid]::NewGuid().ToString('N')
+  $next = Join-Path $resources "vc-next-$operation"
+  $previous = Join-Path $resources "vc-previous-$operation"
+
+  if ([IO.Path]::GetFullPath($AppDir) -ine [IO.Path]::Combine($resources, 'app')) { throw 'Unexpected app path' }
+
+  if ($ParentPid -gt 0) {
+    Wait-Process -Id $ParentPid -Timeout 15 -ErrorAction SilentlyContinue
+    if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {
+      Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue
+      Wait-Process -Id $ParentPid -Timeout 5 -ErrorAction SilentlyContinue
+    }
   }
   Stop-RemainingClientProcesses $exeFull $exeName
-  if ((Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash -ne $ExpectedSha) { throw 'Invalid patch hash' }
+  if ((Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash -ine $ExpectedSha) { throw 'Invalid patch hash' }
   New-Item -ItemType Directory -Path $next | Out-Null
   Copy-Item -LiteralPath (Join-Path $AppDir 'node_modules') -Destination $next -Recurse
   Expand-Archive -LiteralPath $ZipPath -DestinationPath $next -Force
@@ -100,16 +123,17 @@ try {
   Write-VCUpdateLog "Installed. Previous files kept in $previous"
 } catch {
   Write-VCUpdateLog ('Update failed. ' + $_.Exception.Message)
-  if ($oldMoved -and !$installed -and !(Test-Path -LiteralPath $AppDir) -and (Test-Path -LiteralPath $previous)) {
+  if ($oldMoved -and !$installed -and $AppDir -and !(Test-Path -LiteralPath $AppDir) -and $previous -and (Test-Path -LiteralPath $previous)) {
     Move-DirectoryWithRetry $previous $AppDir
   }
-  if (!$installed -and (Test-Path -LiteralPath $next)) {
+  if (!$installed -and $next -and (Test-Path -LiteralPath $next)) {
     Remove-Item -LiteralPath $next -Recurse -Force -ErrorAction SilentlyContinue
   }
 } finally {
-  if ((Test-Path -LiteralPath $AppDir) -and !(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath $exeFull -WorkingDirectory $root
+  if ($exeFull -and $AppDir -and (Test-Path -LiteralPath $AppDir) -and (Test-Path -LiteralPath $exeFull) -and ($ParentPid -le 0 -or !(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue))) {
+    Start-Process -FilePath $exeFull -WorkingDirectory $root -ErrorAction SilentlyContinue
   }
-  Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+  if ($ZipPath) { Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue }
+  if ($ConfigPath) { Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 }
