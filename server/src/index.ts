@@ -126,7 +126,7 @@ async function main(): Promise<void> {
   let stopping = false;
   const stopEarly = (msg: unknown) => { if (msg === 'shutdown') stopping = true; };
   if (embedded) process.on('message', stopEarly);
-  const options = embedded ? await new Promise<{ name: string; password: string; renew?: boolean; addresses?: string[]; internet: boolean; upnp: boolean }>(
+  const options = embedded ? await new Promise<{ name: string; password: string; renew?: boolean; resume?: boolean; addresses?: string[]; internet: boolean; upnp: boolean }>(
     resolve => process.once('message', resolve)) : undefined;
   if (stopping) return process.exit(0);
   const { config, configPath, created: createdHost } = loadOrCreateConfig(baseDir);
@@ -137,11 +137,13 @@ async function main(): Promise<void> {
     manualIndex >= 0 ? (process.argv[manualIndex + 1] || '').split(',') : undefined) : [];
   const addresses = choices.map(c => c.address);
   if (options) {
-    if (createdHost || options.name !== 'Мой сервер') config.serverName = options.name;
-    if (options.renew || (options.password && !timingSafeEqual(digest(options.password),digest(config.password)))) {
-      renewAccess(config, options.password || undefined);
+    if (!options.resume) {
+      if (createdHost || options.name !== 'Мой сервер') config.serverName = options.name;
+      if (options.renew || (options.password && !timingSafeEqual(digest(options.password),digest(config.password)))) {
+        renewAccess(config, options.password || undefined);
+      }
+      saveConfig(configPath, config);
     }
-    saveConfig(configPath, config);
   }
   if (cli.password || process.argv.includes('--rotate')) {
     if (cli.password && !/^[!-~]{12,96}$/.test(cli.password)) throw new Error('Минимум 12 символов для пароля.');
@@ -160,7 +162,7 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.8.1',
+    version: '1.8.2',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
@@ -1198,7 +1200,7 @@ async function main(): Promise<void> {
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
-  console.log('Spoke 1.8.1 • HTTPS / WSS • Сервер запущен');
+  console.log('Spoke 1.8.2 • HTTPS / WSS • Сервер запущен');
   console.log('------------------------------------------------------------');
   console.log(`  Адрес для друзей:       ${nodeIp}:${config.apiPort}`);
   console.log(`  Вход до:                ${config.expires ? new Date(config.expires).toLocaleString('ru-RU') : 'бессрочно'}`);

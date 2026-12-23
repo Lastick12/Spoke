@@ -740,3 +740,90 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); c
     animation: none !important;
   }
 }
+
+/* Server hub and persistent embedded hosts */
+.hub-shell { display: grid; grid-template-columns: 68px minmax(0, 1fr); padding: 0; place-items: stretch; overflow: hidden; background: var(--canvas); }
+.hub-rail { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; overflow-y: auto; scrollbar-width: none; background: var(--rail-bg); border-right: 1px solid var(--border); }
+.hub-logo { width: 42px; height: 42px; display: grid; place-items: center; flex: none; color: white; background: var(--accent); border-radius: 14px; }
+.hub-rail .rail-divider { width: 30px; min-height: 1px; margin: 0 0 2px; background: var(--border); }
+.hub-rail > button { position: relative; width: 42px; height: 42px; display: grid; place-items: center; flex: none; border: 0; border-radius: 50%; background: var(--panel-bg); color: var(--text-0); font-size: 13px; font-weight: 700; cursor: pointer; transition: border-radius .15s, background-color .15s; }
+.hub-rail > button:hover, .hub-rail > button.active { border-radius: 13px; background: var(--accent); color: white; }
+.hub-rail > button.active::before { content: ''; position: absolute; left: -13px; width: 4px; height: 28px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.hub-rail > button.hub-add { color: #65c995; background: var(--panel-bg); }
+.hub-rail > button.hub-add:hover { color: white; background: #35965e; }
+.hub-own-mark { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border: 3px solid var(--rail-bg); border-radius: 50%; background: #858790; }
+.hub-rail > button.online .hub-own-mark, .hub-server-row:has(.hub-host-action) .saved-server-icon .hub-own-mark { background: #858790; }
+.hub-rail > button.online .hub-own-mark { background: #43b581; }
+.hub-content { width: min(1040px, 100%); min-width: 0; min-height: 0; margin: 0 auto; padding: 30px 42px 18px; display: flex; flex-direction: column; }
+.hub-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+.hub-header h1 { font-size: 25px; letter-spacing: -.45px; }
+.hub-header p { margin-top: 4px; color: var(--text-1); font-size: 14px; }
+.hub-version { color: var(--text-2); font-size: 12px; padding-top: 5px; }
+.hub-server-list { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 0; }
+.hub-server-row { min-height: 76px; gap: 12px; margin: 0; padding: 9px 10px; border: 0; border-bottom: 1px solid var(--border); border-radius: 8px; }
+.hub-server-row:hover, .hub-server-row.chosen { background: var(--panel-hover); border-color: transparent; }
+.hub-server-row .server-pick { grid-template-columns: 46px minmax(0, 1fr); gap: 0 13px; padding: 0; }
+.hub-server-row .saved-server-icon { position: relative; width: 46px; height: 46px; border-radius: 14px; font-size: 14px; }
+.hub-server-row .server-pick strong { font-size: 15px; }
+.hub-server-row .server-pick small { color: var(--text-1); font-size: 12.5px; }
+.hub-server-row .hub-own-mark { width: 13px; height: 13px; border-color: var(--canvas); }
+.hub-server-row.running .hub-own-mark { background: #43b581; }
+.hub-row-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+.hub-row-actions .btn-primary { min-height: 32px; padding: 6px 11px; display: inline-flex; align-items: center; gap: 5px; }
+.hub-row-actions .icon-btn { width: 31px; height: 32px; color: var(--text-1); }
+.hub-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--text-1); }
+.hub-empty .signal-scene { width: min(270px, 70%); max-height: 170px; }
+.hub-empty h2 { color: var(--text-0); font-size: 21px; margin-top: 10px; }
+.hub-empty p { max-width: 400px; line-height: 1.55; font-size: 14px; }
+.hub-empty .btn-primary { display: inline-flex; align-items: center; gap: 7px; margin-top: 14px; }
+.hub-feedback { display: flex; align-items: center; gap: 9px; color: var(--text-1); padding: 10px 4px; font-size: 13px; }
+.hub-feedback .link-btn { margin-left: auto; }
+.hub-error { margin: 8px 0; }
+.hub-footer { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-top: 15px; border-top: 1px solid var(--border); }
+.hub-profile { display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 5px; border: 0; border-radius: 8px; background: transparent; color: var(--text-0); text-align: left; cursor: pointer; }
+.hub-profile:hover { background: var(--panel-hover); }
+.hub-profile-avatar { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; color: white; font-size: 12px; font-weight: 700; }
+.hub-profile strong, .hub-profile small { display: block; }
+.hub-profile strong { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.hub-profile small { margin-top: 2px; color: var(--text-2); font-size: 11px; }
+.hub-profile > svg { color: var(--text-2); }
+.hub-footer > p { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 11.5px; }
+.add-server-dialog, .join-dialog, .name-dialog { width: min(460px, 94vw); }
+.add-server-options { display: grid; gap: 8px; padding: 16px; }
+.add-server-options > button { display: grid; grid-template-columns: 40px minmax(0, 1fr) 20px; gap: 2px 12px; align-items: center; padding: 13px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--text-0); text-align: left; cursor: pointer; }
+.add-server-options > button:hover { background: var(--panel-hover); border-color: var(--border); }
+.add-server-options > button > span { grid-row: span 2; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 11px; background: var(--selection); color: var(--accent); }
+.add-server-options > button > strong { font-size: 14px; }
+.add-server-options > button > small { color: var(--text-1); font-size: 12px; }
+.add-server-options > button > svg { grid-column: 3; grid-row: 1 / span 2; color: var(--text-2); }
+.join-dialog .modal-body, .name-dialog .modal-body { padding: 20px 22px 22px; }
+.invite-input-row { display: flex; align-items: center; gap: 7px; }
+.invite-input-row input { flex: 1; min-width: 0; }
+.invite-input-row .icon-btn { flex: 0 0 40px; height: 42px; background: var(--rail-bg); border: 1px solid var(--border); }
+.host-saved-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 11px; border-radius: 8px; background: var(--panel-bg); color: var(--text-1); font-size: 12.5px; line-height: 1.45; }
+.host-saved-note svg { flex: none; color: #62c794; margin-top: 1px; }
+.host-back { position: absolute; z-index: 2; top: 20px; left: 18px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.host-panel:has(.host-back) .modal-header { padding-left: 150px; }
+.host-profile-list { display: grid; gap: 5px; }
+.host-profile { display: grid; grid-template-columns: 38px minmax(0, 1fr) 20px; align-items: center; gap: 11px; padding: 9px; border: 0; border-radius: 8px; background: transparent; color: var(--text-0); text-align: left; cursor: pointer; }
+.host-profile:hover { background: var(--panel-hover); }
+.host-profile .saved-server-icon { width: 38px; height: 38px; }
+.host-profile strong, .host-profile small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-profile small { color: var(--text-1); font-size: 12px; margin-top: 3px; }
+.host-profile > svg { color: var(--text-2); }
+.host-form .host-start { display: flex; align-items: center; justify-content: center; gap: 7px; }
+@media (max-width: 760px) {
+  .hub-shell { grid-template-columns: 58px minmax(0, 1fr); }
+  .hub-content { padding: 22px 20px 14px; }
+  .hub-footer > p { display: none; }
+  .hub-row-actions .spare, .hub-row-actions .forget { display: none; }
+}
+@media (max-width: 560px) {
+  .hub-row-actions > .btn-primary { font-size: 0; gap: 0; width: 32px; padding: 6px; justify-content: center; }
+  .hub-version { display: none; }
+}
+@media (max-height: 620px) {
+  .hub-content { padding-top: 18px; }
+  .hub-header { padding-bottom: 12px; }
+  .hub-empty .signal-scene { max-height: 110px; }
+}

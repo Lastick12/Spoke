@@ -77,7 +77,7 @@ async function run() {
       await click('.segmented button:last-child');
       await until(title('.segmented button:last-child.active'), 'TCP mode');
     }
-    await click('.link-btn');
+    await click('.voice-check');
     await delay(120);
     await until("!document.querySelector('.connect-form .spin')", 'end of probe', 43000);
     const result = await js("document.querySelector('.join-feedback')?.textContent");
@@ -85,17 +85,22 @@ async function run() {
     console.log('PASS', tcp ? 'TCP' : 'Auto', result);
     if (tcp) assert.match(result, /TCP/);
   };
-  await until(title('#vc-address'), 'login view');
+  await until(title('.hub-shell'), 'server hub');
+  const openJoin = async () => {
+    if (await js("!!document.querySelector('#vc-address')")) return;
+    await click('.hub-add');
+    await click('.add-choice-join');
+    await until(title('#vc-address'), 'invite dialog');
+  };
   if (hosted) {
-    const status = () => js('window.vcAPI.hostStatus()');
+    const status = () => js('window.vcAPI.hostStatus().then(items => items[0])');
     window.setContentSize(1000, 650);
-    assert.equal((await status()).phase, 'idle');
-    assert.equal(fs.existsSync(path.join(profile,'host')), false);
-    assert.equal(await js("document.querySelector('.join-brand small').textContent"),require('../client/package.json').version);
+    assert.deepEqual(await js('window.vcAPI.hostStatus()'), []);
+    assert.deepEqual(fs.readdirSync(path.join(profile,'hosts')), []);
+    assert.ok((await js("document.querySelector('.hub-version').textContent")).includes(require('../client/package.json').version));
     await capture('17-login');
-    fs.mkdirSync(path.join(profile,'host'));
-    fs.writeFileSync(path.join(profile,'host','server-config.json'),JSON.stringify({apiPort:28310,livekitPort:28311,tcpPort:28312,udpPort:28313}));
-    await click('.host-trigger');
+    await click('.hub-add');
+    await click('.add-choice-host');
     await until(title('.host-start'), 'server form');
     await capture('10-host');
     assert.equal(await js("document.querySelector('.host-public').checked"), false);
@@ -111,6 +116,7 @@ async function run() {
     console.log('PASS automatic networks:', hints.length);
     await capture('11-running');
     await click('.host-panel .modal-header button');
+    await openJoin();
     for (const address of hints) {
       const url = new URL(first.invite);
       url.hostname = address;
@@ -119,7 +125,9 @@ async function run() {
       await fill('#vc-address', url.href);
       await check(false);
     }
-    await click('.host-trigger');
+    await click('.join-dialog .modal-header button');
+    await click('.hub-row-actions button[title="Настройки и приглашение"]');
+    await until(title('.host-join'), 'running host controls');
     await click('.host-join');
     await until(title('.room-item'), 'host lobby');
     await click('.room-item');
@@ -170,16 +178,19 @@ async function run() {
     await click('.room-item');
     await until("document.querySelector('.voice-status-state')?.textContent.includes('Голос подключён')", 'voice after rotation', 30000);
     console.log('PASS management, live rotation and voice');
-    await click('.host-trigger');
+    await click('.network-bar .host-trigger');
+    await until(title('.host-profile'), 'host profile list');
+    await click('.host-profile');
     await until(title('.host-stop'), 'server controls');
     await click('.host-stop');
     await click('.host-confirm');
-    await until(title('#vc-address'), 'leave own server');
+    await until(title('.hub-shell'), 'leave own server');
     for(let i=0;i<80 && (await status()).phase!=='idle';i++) await delay(150);
     assert.equal((await status()).phase, 'idle');
     console.log('PASS host voice and shutdown');
     if (!hints.length) return;
-    await click('.host-trigger');
+    await click('.hub-row-actions button[title="Настройки и приглашение"]');
+    await until(title('.host-form .segmented'), 'saved host settings');
     await click('.host-form .segmented button:last-child');
     await until(title('.host-choice'), 'adapter list');
     await js("document.querySelectorAll('.host-choice input').forEach((el,i) => {if (i && el.checked) el.click()})");
@@ -253,6 +264,7 @@ async function run() {
   if (!developer) await plain();
   await capture('01-login');
   if (spare) {
+    await openJoin();
     await fill('#vc-address', spare.invite.replace('127.0.0.1', 'localhost'));
     await click('.connect-form button[type=submit]');
     await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'backup saved');
@@ -260,6 +272,7 @@ async function run() {
     await until(title('.spare'), 'saved backup');
     await click('.spare');
     await until(title('.spare.marked'), 'opt in backup');
+    await openJoin();
     await fill('#vc-address', vc.invite.split('&fp=')[0] + '&fp=' + '0'.repeat(64));
     await click('.connect-form button[type=submit]');
     await until(title('.error-box'), 'reject invalid pin');
@@ -272,6 +285,7 @@ async function run() {
     assert.ok(selected === 'https://' + hint + ':28220', 'Expected verified LAN route');
     console.log('PASS Direct invite selects LAN without NAT reflection');
   }
+  await openJoin();
   await fill('#vc-address', vc.invite);
   await check(false);
   if (process.env.VC_TEST_UDP) {
@@ -531,11 +545,11 @@ async function run() {
   assert.equal(await js("!!document.querySelector('.voice-status-bar')"), false);
   await click('.server-title'); await click('.server-bar button[title="Выйти с сервера"]');
   await until(title('.server-choice'), 'saved servers');
-  await until(title('.connect-form .segmented'), 'developer login');
+  await until(title('.hub-server-list'), 'server hub after logout');
   if (direct) {
-    assert.ok((await js("document.querySelector('#vc-address').value")).includes('203.0.113.7'));
+    assert.equal(await js("!!document.querySelector('#vc-address')"), false);
+    assert.ok((await js("document.querySelector('.server-pick small').textContent")).includes('203.0.113.7'));
     await click('.server-pick');
-    await click('.connect-form button[type=submit]');
     await until(title('.app-shell'), 'saved Direct invite on LAN');
     console.log('PASS saved Direct invite');
   } else await capture('06-saved');

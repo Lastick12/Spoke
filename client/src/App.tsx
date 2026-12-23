@@ -1656,6 +1656,7 @@ export const App: React.FC = () => {
           const retained = savedServers.some(s => normalizeServerUrl(s.address) === normalizeServerUrl(settings.serverAddress));
           updateSettings(retained ? { savedServers } : { savedServers, serverAddress: '', password: '', fingerprint: undefined, lan: undefined, mediaKey: undefined });
         }}
+        onPreferences={updateSettings}
         onConnected={enterServer}
       />
     );

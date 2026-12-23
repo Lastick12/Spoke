@@ -1,8 +1,8 @@
 import type { RoomInfo, SavedServer, ServerSession } from '../types';
 import { normalizeServerUrl } from '../settings';
 
-export type Access = {room?:string} & Pick<SavedServer, 'address' | 'password' | 'fingerprint' | 'lan' | 'mediaKey'>;
-export type Login = { session: ServerSession; rooms: RoomInfo[] };
+export type Access = {room?:string} & Pick<SavedServer, 'address' | 'password' | 'fingerprint' | 'lan' | 'mediaKey' | 'hostId'>;
+export type Login = { session: ServerSession; rooms: RoomInfo[]; hostId?: string };
 
 export class ServerError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -58,6 +58,7 @@ export async function login(access: Access, signal?: AbortSignal): Promise<Login
   const local = ['127.0.0.1', 'localhost'].includes(invite.hostname);
   if (local && secure && /^[a-z\d.-]+$/i.test(data.inviteHost || '')) invite.hostname = data.inviteHost;
   return {
+    hostId: access.hostId,
     session: {
       baseUrl, password: access.password, serverName: data.serverName || 'Голосовой сервер',
       fingerprint: access.fingerprint, protocolVersion, turn: secure ? getRelay(data.turn) : null,
@@ -89,7 +90,8 @@ export function savedLogin(login: Login, saved: SavedServer[]): SavedServer[] {
   const { savedAddress: baseUrl, password, fingerprint, serverName, lan, mediaKey } = login.session;
   const previous = saved.find(s => normalizeServerUrl(s.address) === baseUrl);
   const next: SavedServer = {
-    id: previous?.id || crypto.randomUUID(), label: serverName, address: baseUrl, password, fingerprint, lan, mediaKey,
+    id: previous?.id || crypto.randomUUID(), hostId: login.hostId || previous?.hostId,
+    label: serverName, address: baseUrl, password, fingerprint, lan, mediaKey,
     fallback: previous?.fallback && previous.fingerprint === fingerprint,
   };
   return [next, ...saved.filter(s => s.id !== next.id)].slice(0, 8);

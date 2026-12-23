@@ -70,6 +70,7 @@ export interface RoomInfo {
 
 export interface SavedServer {
   id: string;
+  hostId?: string;
   label: string;
   address: string;
   password: string;
@@ -160,23 +161,31 @@ export interface TrayStatePayload {
 }
 
 export interface HostOptions {
-  name: string;
-  password: string;
+  id?: string;
+  resume?: boolean;
+  name?: string;
+  password?: string;
   addresses?: string[];
-  internet: boolean;
-  upnp: boolean;
+  internet?: boolean;
+  upnp?: boolean;
+  autoStart?: boolean;
   renew?: boolean;
 }
 
 export interface HostStatus {
+  id: string;
   phase: 'idle' | 'starting' | 'running' | 'stopping' | 'error';
   name?: string;
   invite?: string;
   ownerInvite?: string;
   expires?: number;
   addresses?: string[];
+  selectedNetworks?: string[];
   warning?: string;
   publicMode?: boolean;
+  internet?: boolean;
+  upnp?: boolean;
+  autoStart?: boolean;
   message?: string;
 }
 
@@ -184,10 +193,10 @@ export interface VcElectronAPI {
   hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
   prove: (nonce:string) => Promise<{pub:string;proof:string}>;
   copyInvite: (value: string) => Promise<void>;
-  hostStatus: () => Promise<HostStatus>;
-  startHost: (options: HostOptions) => Promise<void>;
-  stopHost: () => Promise<void>;
-  onHost: (cb: (status: HostStatus) => void) => () => void;
+  hostStatus: () => Promise<HostStatus[]>;
+  startHost: (options: HostOptions) => Promise<string | undefined>;
+  stopHost: (id?: string) => Promise<void>;
+  onHost: (cb: (status: HostStatus[]) => void) => () => void;
   trustEndpoint: (base: string, fingerprint?: string, lan?: string) => Promise<string>;
   loadSettings: () => Promise<Partial<UserSettings> | null>;
   saveSettings: (data: UserSettings) => Promise<boolean>;
