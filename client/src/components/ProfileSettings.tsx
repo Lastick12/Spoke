@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { Camera, Trash2 } from 'lucide-react';
 import type { PresenceStatus, ServerSession, UserSettings, ProfileFields } from '../types';
 import { fieldsFor, profileKey, globalPatch, serverPatch } from '../profiles';
 import { encodedDataUrl, prepareAvatar, prepareBanner } from '../imageAssets';
 import { AVATAR_PALETTE } from '../settings';
 import { Avatar, ProfileBanner } from './Avatar';
-import { ImageCropDialog } from './ImageCropDialog';
+
+const ImageCropDialog = lazy(() => import('./ImageCropDialog').then(m => ({ default: m.ImageCropDialog })));
 
 const statuses: { value: PresenceStatus; label: string }[] = [
   { value: 'online', label: 'В сети' },
@@ -168,11 +169,11 @@ function ProfileEditor({ settings, scope, onChange, onSaved }: EditorProps & { s
     <div className="settings-save-row"><span className="hint-ok">{saved ? 'Профиль сохранён' : ''}</span>
       <button type="button" className="btn-primary" data-save-profile disabled={busy || !name.trim()} onClick={() => void save()}>{busy ? 'Сохранение…' : 'Сохранить профиль'}</button>
     </div>
-    {cropFile && <ImageCropDialog file={cropFile} onCancel={() => setCropFile(undefined)} onDone={next => {
+    {cropFile && <Suspense fallback={null}><ImageCropDialog file={cropFile} onCancel={() => setCropFile(undefined)} onDone={next => {
       setAvatar(next);
       setAnimatedAvatar('');
       setCropFile(undefined);
       setSaved(false);
-    }}/>}
+    }}/></Suspense>}
   </>;
 }

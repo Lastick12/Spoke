@@ -6,7 +6,7 @@ import { initials, type Library } from './ServerRail';
 import { hostKey, savedKey, sameServer } from '../servers';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Download, Headphones, Loader2, LockKeyhole,
-  Mic, MicOff, MonitorOff, HeadphoneOff, Pencil, PhoneOff, Play, Plus, Pin, Server, Settings2, Square, Star, Trash2, X } from 'lucide-react';
+  Mic, MicOff, MonitorOff, HeadphoneOff, Pencil, PhoneOff, Play, Plus, Pin, Server, Settings, Settings2, Square, Star, Trash2, X } from 'lucide-react';
 import { normalizeServerUrl, parseInviteString } from '../settings';
 import { checkVoice } from '../network/checkVoice';
 import { describeConnectionError, fallbackServers, login, ServerError, type Access, type Login } from '../network/endpoints';
@@ -41,11 +41,12 @@ interface Props {
   updatingApp?: boolean;
   updateError?: string | null;
   onApplyUpdate?: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, onSavedChange, onPreferences, onConnected,
   activeSession, activeCall, onReturnToServer, library, onAddOpened, navigationError, initialAddOpen = false,
-  availableUpdate, updatingApp = false, updateError, onApplyUpdate }) => {
+  availableUpdate, updatingApp = false, updateError, onApplyUpdate, onOpenSettings }) => {
   const { savedServers } = settings;
   const { hosts, entries, ask, context, togglePin, isPinned } = library;
   const [access, setAccess] = useState<Access>({
@@ -307,16 +308,29 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
         </div>}
       </div>}
       <footer className="hub-footer">
-        <button type="button" className="hub-profile" onClick={() => setProfileOpen(true)}>
-          <Avatar
-            person={{
-              identity: settings.identity, name: settings.displayName,
-              avatarColor: settings.avatarColor, status: settings.profileStatus,
-            }}
-            customSrc={settings.globalProfile?.avatar ? encodedDataUrl(settings.globalProfile.avatar) : null}
-            session={activeSession || null} className="hub-profile-avatar" showStatus/>
-          <span><strong>{settings.displayName}</strong><small>Редактировать профиль</small></span><Pencil size={15}/>
-        </button>
+        <div className="hub-footer-left">
+          <button type="button" className="hub-profile" onClick={() => setProfileOpen(true)}>
+            <Avatar
+              person={{
+                identity: settings.identity, name: settings.displayName,
+                avatarColor: settings.avatarColor, status: settings.profileStatus,
+              }}
+              customSrc={settings.globalProfile?.avatar ? encodedDataUrl(settings.globalProfile.avatar) : null}
+              session={activeSession || null} className="hub-profile-avatar" showStatus/>
+            <span><strong>{settings.displayName}</strong><small>Редактировать профиль</small></span><Pencil size={15}/>
+          </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              className="btn-ghost btn-xs hub-settings-btn"
+              onClick={onOpenSettings}
+              title="Настройки приложения"
+              aria-label="Настройки приложения"
+            >
+              <Settings size={16}/><span>Настройки</span>
+            </button>
+          )}
+        </div>
         <p><Server size={14}/>{activeSession ? 'Текущий сервер остаётся подключённым в хабе.' : 'Свои серверы останавливаются при полном выходе из Spoke.'}</p>
       </footer>
     </section>

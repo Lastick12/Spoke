@@ -1690,7 +1690,6 @@ textarea{resize:vertical;min-height:78px;max-height:180px;line-height:1.45;user-
 :root[data-color-scheme=light] .segmented button:not(.active):hover{color:var(--text-0)}
 :root[data-color-scheme=light] .server-options,:root[data-color-scheme=light] .device-list,:root[data-color-scheme=light] .context-menu{border-color:var(--border)}
 :root[data-color-scheme=light] .server-options button,:root[data-color-scheme=light] .device-list button{color:var(--text-0)}
-:root[data-color-scheme=light] .server-options button:hover,:root[data-color-scheme=light] .device-list button:hover{background:var(--panel-hover)}
 :root[data-color-scheme=light] .quick-search{background:var(--rail-bg);color:var(--text-2);border-color:var(--line)}
 :root[data-color-scheme=light] .quick-search input{color:var(--text-0)}
 :root[data-color-scheme=light] .network-notice{background:#e8ebff;color:#424887}

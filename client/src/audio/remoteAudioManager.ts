@@ -43,7 +43,11 @@ export class RemoteAudioManager {
 
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
-      this.ctx = new AudioContext({ latencyHint: 'interactive' });
+      try {
+        this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+      } catch {
+        this.ctx = new AudioContext({ latencyHint: 'interactive' });
+      }
       void this.applySinkId(this.outputDeviceId);
     }
     if (this.ctx.state === 'suspended') {

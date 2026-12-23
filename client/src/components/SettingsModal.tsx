@@ -10,9 +10,9 @@ import { NotificationSettings } from './NotificationSettings';
 interface SettingsModalProps {
   settings: UserSettings;
   networkFirst: boolean;
-  session: ServerSession;
+  session: ServerSession | null;
   lobbyConnected: boolean;
-  voiceSession: ServerSession;
+  voiceSession: ServerSession | null;
   backupCount: number;
   micLevel: number; // 0..100
   activeDenoiser: ActiveDenoiserStatus;
@@ -31,10 +31,10 @@ interface SettingsModalProps {
 }
 
 const DENOISER_OPTIONS: { value: DenoiserEngine; label: string; hint: string }[] = [
-  { value: 'gtcrn', label: 'GTCRN (рекомендуемый)', hint: 'Нейросеть 48 кГц: чисто режет клавиатуру и шум, ~1-2% CPU' },
-  { value: 'rnnoise', label: 'RNNoise (лёгкий)', hint: 'Классическая лёгкая модель против ровного фонового шума' },
+  { value: 'rnnoise', label: 'RNNoise (рекомендуемый, 48 кГц)', hint: 'Честные 48 кГц: сохраняет чистоту и верха голоса, ~0.5% CPU' },
+  { value: 'gtcrn', label: 'GTCRN (16 кГц, жёсткий)', hint: 'Сильнее давит клавиатуру и шум, но режет частоты выше 8 кГц (голос глуше)' },
   { value: 'webrtc', label: 'Встроенный WebRTC', hint: 'Базовый шумодав браузера' },
-  { value: 'off', label: 'Выключен', hint: 'Если используете NVIDIA Broadcast или внешний микшер' },
+  { value: 'off', label: 'Выключен', hint: 'Чистый сигнал 48 кГц (для тихой комнаты или NVIDIA Broadcast)' },
 ];
 
 function formatElectronAccelerator(e: KeyboardEvent): string | null {
@@ -353,9 +353,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <label className="checkbox-row">
                     <input type="checkbox" checked={settings.denoiser !== 'off'}
                       onChange={e => onChange(e.target.checked
-                        ? { denoiser: settings.preferredDenoiser ?? 'gtcrn' }
+                        ? { denoiser: settings.preferredDenoiser ?? 'rnnoise' }
                         : { denoiser: 'off', preferredDenoiser: settings.denoiser === 'off' ? settings.preferredDenoiser : settings.denoiser })} />
-                    <span>Убирать фоновый шум</span>
+                    <span>Убирать фоновый шум (48 кГц)</span>
                   </label>
                 ) : (
                 <label className="field">
@@ -398,6 +398,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="dsp-toggles">
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={settings.echoCancellation}
+                      onChange={(e) => onChange({ echoCancellation: e.target.checked })}
+                    />
+                    <span>Подавление эха (включите, если вы без наушников)</span>
+                  </label>
+
                   {settings.devMode && <>
                   <label className="checkbox-row">
                     <input
@@ -405,7 +414,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.highPassEnabled}
                       onChange={(e) => onChange({ highPassEnabled: e.target.checked })}
                     />
-                    <span>Фильтр низкого гула (High-Pass 85 Гц: стол, кулеры, «П/Б»)</span>
+                    <span>Фильтр низкого гула (High-Pass 75 Гц: стол, кулеры, «П/Б»)</span>
                   </label>
 
                   <label className="checkbox-row">
@@ -414,7 +423,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.compressorEnabled}
                       onChange={(e) => onChange({ compressorEnabled: e.target.checked })}
                     />
-                    <span>Компрессор и лимитер (выравнивает тихую речь и резкие крики)</span>
+                    <span>Мягкий компрессор и лимитер (выравнивает громкость речи)</span>
                   </label>
 
                   <label className="checkbox-row">
@@ -423,16 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.clarityEqEnabled}
                       onChange={(e) => onChange({ clarityEqEnabled: e.target.checked })}
                     />
-                    <span>Чёткость голоса (лёгкий EQ +2.8 дБ на 3.5 кГц для глухих гарнитур)</span>
-                  </label>
-
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={settings.echoCancellation}
-                      onChange={(e) => onChange({ echoCancellation: e.target.checked })}
-                    />
-                    <span>Подавление эха (Echo Cancellation)</span>
+                    <span>Чёткость голоса (лёгкий EQ +2.2 дБ на 3.8 кГц для глухих гарнитур)</span>
                   </label>
 
                   <label className="checkbox-row">
@@ -590,9 +590,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {netStats.videoBitrateKbps !== null ? (netStats.videoBitrateKbps / 1000).toFixed(1) + ' Мбит/с' : '—'}</strong></div>
                 </div>
                 <div className="connection-details">
-                  <div>Список комнат <strong>{lobbyConnected ? 'Доступен' : 'Нет связи'}</strong></div>
-                  <div>Соединение <strong>{voiceSession.protocolVersion >= 2 ? 'HTTPS / WSS' : 'HTTP · старый сервер'}</strong></div>
-                  <div>TURN/TLS <strong>{voiceSession.turn ? 'Настроен на сервере' : 'Не настроен'}</strong></div>
+                  <div>Список комнат <strong>{lobbyConnected ? 'Доступен' : voiceSession ? 'Нет связи' : 'Не подключён'}</strong></div>
+                  <div>Соединение <strong>{voiceSession ? (voiceSession.protocolVersion >= 2 ? 'HTTPS / WSS' : 'HTTP · старый сервер') : 'Нет активного сервера'}</strong></div>
+                  <div>TURN/TLS <strong>{voiceSession ? (voiceSession.turn ? 'Настроен на сервере' : 'Не настроен') : '—'}</strong></div>
                   <div>Резервных серверов <strong>{backupCount}</strong></div>
                   <p className="help-text">Резерв выбирается звёздочкой при входе. Микрофон на резерве выключен.</p>
                 </div>

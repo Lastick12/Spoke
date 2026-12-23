@@ -11,7 +11,7 @@ import { AVATAR_PALETTE } from '../settings';
 import { AssetImage, Avatar, ProfileBanner } from './Avatar';
 import { Dialog } from './Dialog';
 import { ImageCropDialog } from './ImageCropDialog';
-import { Actions, canModerate } from './Management';
+import { Actions, canModerate } from './moderationActions';
 import { badgeColor, roleColorStyle } from './Roles';
 
 const STATUS_OPTIONS: { value: PresenceStatus; label: string; hint?: string }[] = [

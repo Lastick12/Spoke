@@ -126,6 +126,11 @@ export async function prepareBanner(file: File): Promise<{ base64: string; type:
   return { base64: encoded.base64, type: 'image/webp' };
 }
 
+export async function prepareChatImage(file: File): Promise<string> {
+  const encoded = await resizeWebP(file, 1280, 1280, 200 * 1024, false);
+  return encoded.base64;
+}
+
 export function encodedDataUrl(base64: string, type = 'image/webp'): string {
   return `data:${type};base64,${base64}`;
 }

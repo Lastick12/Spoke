@@ -13,6 +13,7 @@ export function Dialog({ children, onClose, capturingKey }: React.PropsWithChild
   return (
     <dialog ref={ref} aria-labelledby="dialog-title" className="modal-backdrop"
       onCancel={event => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         if (!capturingKey) onClose();
       }}

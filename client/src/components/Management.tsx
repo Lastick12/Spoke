@@ -2,43 +2,23 @@ import { useEffect, useState } from 'react';
 import {Roles,RoomAccess} from './Roles';
 import type {Badge} from '../types';
 import {
-  Ban, ClipboardList, Link, Mic, MicOff, MonitorOff, MonitorUp, PhoneOff,
-  Settings, Shield, Trash2, UserMinus, UserRoundCheck, Users, Volume2, X,
+  Ban, ClipboardList, Link, Settings, Shield, Trash2, Users, Volume2, X,
 } from 'lucide-react';
 import { Dialog } from './Dialog';
 import { post, ServerError } from '../network/endpoints';
 import { AssetImage } from './Avatar';
 import { encodedDataUrl, resizeWebP } from '../imageAssets';
-import type { ParticipantPresence, ServerSession, RoomInfo } from '../types';
-import './management.css';
+import type { ServerSession, RoomInfo } from '../types';
+import { Actions, canModerate, type ModerationCommand as Command, type ModerationPerson as Person } from './moderationActions';
 
 const tabs = ['Общие', 'Комнаты', 'Приглашения', 'Участники', 'Журнал','Роли','Блокировки'];
 const tabIcons = [Settings, Volume2, Link, Users, ClipboardList, Shield, Ban];
 const roles = { owner: 'Владелец', admin: 'Администратор', guest: 'Гость' };
-type Person = Pick<ParticipantPresence,'identity'|'name'|'role'|'rank'|'mic'|'screen'> & { banned?: boolean; blockIp?: boolean };
 type Snapshot = {
   days: number; expires: number; people: Person[]; restrictions: Person[];
   history: { time: number; actor: keyof typeof roles; action: string; target: string }[];
 };
-type Command = { [key:string]:unknown; action: string; name?: string; days?: number; room?: string; identity?: string; enabled?: boolean; blockIp?: boolean };
-export const canModerate = (session:ServerSession,p:Person,rank=999)=>session.secureRoles && rank<(p.rank??999) && p.role!=='owner';
-
-export function Actions({ person: p, run,can }: {can:(k:string)=>boolean; person: Person; run: (cmd: Command) => void }) {
-  const identity = p.identity;
-  return <div className="mod-actions">
-    {p.banned ? can('ban')&&<button onClick={() => run({ action: 'unban', identity })}><UserRoundCheck size={16}/>Разбанить</button> : <>
-      {can('mic')&&<button onClick={() => run({ action: 'mic', identity, enabled: !p.mic })}>
-        {p.mic ? <Mic size={16}/> : <MicOff size={16}/>}{p.mic ? 'Разрешить микрофон' : 'Запретить микрофон'}
-      </button>}
-      {can('screen')&&<button onClick={() => run({ action: 'screen', identity, enabled: !p.screen })}>
-        {p.screen ? <MonitorUp size={16}/> : <MonitorOff size={16}/>}{p.screen ? 'Разрешить показ' : 'Запретить показ'}
-      </button>}
-      {can('kick')&&<button onClick={() => run({ action: 'kick', identity })}><UserMinus size={16}/>Исключить</button>}
-      {can('disconnect')&&<button onClick={()=>run({action:'disconnect',identity})}><PhoneOff size={16}/>Отключить от голоса</button>}
-      {can('ban')&&<button className="mod-danger" onClick={() => run({ action: 'ban', identity })}><Ban size={16}/>Заблокировать…</button>}
-    </>}
-  </div>;
-}
+export { Actions, canModerate };
 
 function NameForm({ value, save, max = 32, busy, add }: {
   value: string; save: (v: string) => Promise<boolean>; max?: number; busy: boolean; add?: boolean;
@@ -138,14 +118,14 @@ export function Management({ session, rooms, identity, serverName, serverIcon, o
               {rooms.length>1 && <button className="icon-btn mod-danger" title="Удалить комнату" onClick={() => ask({ cmd: { action: 'delete', room: r.id }, title: 'Удалить комнату', text: r.name })}><Trash2 size={16}/></button>}</div><RoomAccess room={r} badges={badges} run={c=>run(c as Command)}/></section>)}
             <NameForm add value="" busy={busy} save={name => run({ action: 'create', name })}/>
           </>}
-          {tab === 2 && <>
+          {tab === 2 && <section className="hig-card">
             <h3>Срок приглашений</h3>
-            <div className="manage-tabs">{[7,30,0].map(days => <button disabled={busy} key={days} aria-pressed={info.days === days}
+            <div className="segmented">{[7,30,0].map(days => <button type="button" className={info.days === days ? 'active' : ''} disabled={busy} key={days} aria-pressed={info.days === days}
               onClick={() => run({ action: 'days', days })}>{days ? days + ' дней' : 'Бессрочно'}</button>)}</div>
             <p>{info.expires ? 'Вход до ' + new Date(info.expires).toLocaleString('ru-RU') : 'Ссылки действуют до отзыва.'} Смена срока применяется ко всем ссылкам с этого момента.</p>
             {rank===-1 && <button className="btn-ghost mod-danger" disabled={busy}
               onClick={() => ask({ cmd: { action: 'rotate' }, title: 'Заменить приглашения', text: 'Все участники отключатся. Ключ шифрования изменится. Для повторного входа раздайте новые ссылки.' })}>Заменить приглашения…</button>}
-          </>}
+          </section>}
           {tab===5&&<Roles session={session} owner={owner} badges={badges} rank={rank} can={can} run={c=>run(c as Command)}/>}
           {(tab === 3||tab===6) && <fieldset disabled={busy}>
             {[...people.values()].filter(p=>tab===6?p.banned||p.mic||p.screen:!p.banned).map(p => <section key={p.identity}>

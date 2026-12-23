@@ -181,3 +181,66 @@ test('profiles, validated assets, server icon and invisible presence', {timeout:
   assert.ok(!require('node:fs').existsSync(vc.temp+'/profile-assets/'+person.avatar));
   host.ws.close();guest.ws.close();
 });
+
+test('ephemeral room mini-chat supports text, WebP images, access checks and rate limiting', { timeout: 25000 }, async (t) => {
+  const vc = fixture(28150);
+  t.after(() => vc.dispose());
+  await vc.start();
+  const ownerPassword = new URL(vc.ownerInvite).searchParams.get('p');
+  const host = await signed(vc, ownerPassword);
+  const guest = await signed(vc, vc.config.password);
+  t.after(() => { host.ws.close(); guest.ws.close(); });
+
+  const wsMsg = (ws) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('chat ws timeout')), 5000);
+    const onMsg = (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type !== 'roomChat') return;
+      clearTimeout(timer);
+      ws.off('message', onMsg);
+      resolve(m.message);
+    };
+    ws.on('message', onMsg);
+  });
+
+  // Invalid image rejected
+  assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', image: 'bm90IGFuIGltYWdl' })).status, 400);
+  // Empty message rejected
+  assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', text: '   ' })).status, 400);
+
+  const incoming = wsMsg(host.ws);
+  const sent = await vc.request('/api/room-chat', {
+    ticket: guest.ticket,
+    roomId: 'main',
+    text: 'Привет https://example.com',
+    image: PROFILE_AVATAR,
+  });
+  assert.equal(sent.status, 200, sent.data.error);
+  const pushed = await incoming;
+  assert.equal(pushed.text, 'Привет https://example.com');
+  assert.equal(pushed.image, PROFILE_AVATAR);
+
+  const hist = await vc.request('/api/room-chat/history', { ticket: host.ticket, roomId: 'main' });
+  assert.equal(hist.status, 200);
+  assert.equal(hist.data.messages.length, 1);
+  assert.equal(hist.data.messages[0].id, pushed.id);
+
+  // Closed room denies guest chat access
+  assert.equal((await vc.request('/api/manage', { ticket: host.ticket, action: 'create', name: 'Закрытая' })).status, 200);
+  const cfg = JSON.parse(require('node:fs').readFileSync(vc.temp + '/server-config.json', 'utf8'));
+  const closedRoom = cfg.rooms.find(r => r.name === 'Закрытая');
+  assert.equal((await vc.request('/api/manage', { ticket: host.ticket, action: 'access', room: closedRoom.id, allowed: ['closed'], limit: 0, bitrate: 128 })).status, 200);
+  assert.equal((await vc.request('/api/manage', { ticket: host.ticket, action: 'access', room: closedRoom.id, allowed: ['closed'], limit: 0, bitrate: 999 })).status, 400);
+  const cfg2 = JSON.parse(require('node:fs').readFileSync(vc.temp + '/server-config.json', 'utf8'));
+  assert.equal(cfg2.rooms.find(r => r.id === closedRoom.id).bitrate, 128);
+  assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: closedRoom.id, text: 'secret' })).status, 403);
+  assert.equal((await vc.request('/api/room-chat/history', { ticket: guest.ticket, roomId: closedRoom.id })).status, 403);
+
+  // Rate limit kicks in after 6 messages within 5s
+  let limited = false;
+  for (let i = 0; i < 8; i++) {
+    const r = await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', text: 'msg ' + i });
+    if (r.status === 429) { limited = true; break; }
+  }
+  assert.equal(limited, true, 'expected 429 chat rate limit');
+});

@@ -12,6 +12,7 @@ import {
   protocol,
   session,
   safeStorage,
+  shell,
   Tray,
 } from 'electron';
 import { execFile } from 'node:child_process';
@@ -421,10 +422,21 @@ function createWindow(): void {
     },
   });
 
+  mainWindow.removeMenu();
   mainWindow.setMenuBarVisibility(false);
+  if (!app.isPackaged) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.control && input.shift && input.code === 'KeyI') {
+        mainWindow?.webContents.toggleDevTools();
+        event.preventDefault();
+      }
+    });
+  }
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.on('will-redirect', event => event.preventDefault());
   mainWindow.webContents.on('did-create-window', win => {
+    win.removeMenu();
+    win.setMenuBarVisibility(false);
     win.webContents.on('will-navigate', event => event.preventDefault());
     win.webContents.on('will-redirect', event => event.preventDefault());
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -493,6 +505,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
     const dev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
     const trusted = (url: string) => {
       try {
@@ -572,6 +585,17 @@ if (!gotLock) {
         throw new Error('Некорректное приглашение');
       }
       clipboard.writeText(value);
+    });
+    handle('app:open-external', async (_event, value: unknown) => {
+      if (typeof value !== 'string' || value.length > 2048) return false;
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+        await shell.openExternal(parsed.href);
+        return true;
+      } catch {
+        return false;
+      }
     });
     const keyFile = path.join(app.getPath('userData'), 'device.dpapi');
     function device() {

@@ -11,6 +11,7 @@ export interface RoomDefinition {
   category?: string;
   allowed?: string[];
   limit?: number;
+  bitrate?: number;
 }
 
 export interface CertificateFiles {

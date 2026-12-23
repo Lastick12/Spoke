@@ -119,17 +119,18 @@ export function useServerLibrary(settings: UserSettings, update: (patch: Partial
   const dialogs = <>
     {selected && menu && <FloatingMenu x={menu.x} y={menu.y} className="context-menu mod-actions room-popup server-context" onClick={() => showMenu(undefined)}>
       <strong>{selected.name}</strong>
-      {(!selected.host || running) && <button onClick={() => onSelect(selected)}>Открыть сервер<ChevronRight size={16}/></button>}
+      {(!selected.host || running) && <button onClick={() => onSelect(selected)}><ChevronRight size={15}/>Открыть сервер</button>}
       {selected.host && <>
-        {running ? <button onClick={() => ask(selected, 'stop')}>Остановить сервер<Square size={15}/></button>
-          : <button disabled={working} onClick={() => void start(selected.host!)}>Запустить сервер<Play size={15}/></button>}
-        <button onClick={() => edit(selected.host!.id)}>Настройки и приглашение<Settings2 size={16}/></button>
+        {running ? <button onClick={() => ask(selected, 'stop')}><Square size={14}/>Остановить сервер</button>
+          : <button disabled={working} onClick={() => void start(selected.host!)}><Play size={14}/>Запустить сервер</button>}
+        <button onClick={() => edit(selected.host!.id)}><Settings2 size={15}/>Настройки и приглашение</button>
       </>}
-      <button onClick={() => togglePin(selected.key)}>{isPinned(selected.key) ? <>Убрать с панели<PinOff size={16}/></> : <>Закрепить на панели<Pin size={16}/></>}</button>
-      {index > 0 && <button onClick={() => move(selected.key, pinned[index - 1].key)}>Переместить выше<ArrowUp size={16}/></button>}
-      {index >= 0 && index < pinned.length - 1 && <button onClick={() => move(selected.key, pinned[index + 1].key)}>Переместить ниже<ArrowDown size={16}/></button>}
+      <button onClick={() => togglePin(selected.key)}>{isPinned(selected.key) ? <><PinOff size={15}/>Убрать с панели</> : <><Pin size={15}/>Закрепить на панели</>}</button>
+      {index > 0 && <button onClick={() => move(selected.key, pinned[index - 1].key)}><ArrowUp size={15}/>Переместить выше</button>}
+      {index >= 0 && index < pinned.length - 1 && <button onClick={() => move(selected.key, pinned[index + 1].key)}><ArrowDown size={15}/>Переместить ниже</button>}
+      <div className="menu-sep" role="separator"/>
       <button className="mod-danger" disabled={working} onClick={() => ask(selected, selected.host ? 'delete' : 'forget')}>
-        {selected.host ? 'Удалить сервер' : 'Забыть сервер'}<Trash2 size={16}/>
+        <Trash2 size={15}/>{selected.host ? 'Удалить сервер' : 'Забыть сервер'}
       </button>
     </FloatingMenu>}
     {editing && <HostDialog hostId={editing} onClose={() => edit(undefined)} onStop={async () => {

@@ -33,8 +33,9 @@ export function DevicePicker({kind,current,choose}:{
     }}><ChevronDown size={13}/></button>
     {list&&<div ref={popRef} className="device-list" style={shiftX?{transform:`translateX(${shiftX}px)`}:undefined}><strong>{label}</strong>
       {[{deviceId:'default',label:'По умолчанию'},...list].map((d,i)=>
-        <button type="button" key={d.deviceId} onClick={()=>{choose(d.deviceId);setList(null)}}>
-          {d.label||label+' '+i}{current===d.deviceId&&<Check size={14}/>}
+        <button type="button" key={d.deviceId} className={current===d.deviceId?'active':''} onClick={()=>{choose(d.deviceId);setList(null)}}>
+          <span className="device-check">{current===d.deviceId&&<Check size={14}/>}</span>
+          <span className="device-label">{d.label||label+' '+i}</span>
         </button>)}
     </div>}
   </div>

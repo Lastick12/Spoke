@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import { moderation, superior } from './moderation.js';
 import { digest, expiry, type PresenceStatus, type Role, type Restriction, type StoredProfile } from './config.js';
-import { readAsset, saveAsset, sweepAssets } from './assets.js';
+import { readAsset, saveAsset, sweepAssets, validateChatWebP } from './assets.js';
 import {rules,rights} from './roles.js';
 import { randomUUID, timingSafeEqual, randomBytes, createPublicKey, verify, createHash } from 'node:crypto';
 import { createServer, isIPv4 } from 'node:net';
@@ -31,6 +31,16 @@ interface ParticipantState {
   streamTitle: string | null;
   avatarColor: string | null;
   speaking: boolean;
+}
+
+interface RoomChatMessage {
+  id: string;
+  roomId: string;
+  identity: string;
+  name: string;
+  time: number;
+  text: string;
+  image?: string;
 }
 
 interface ClientSession {
@@ -163,10 +173,30 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    version: '1.8.6',
+    roomChat: true,
+    version: '1.9.1',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
+  const MAX_ROOM_CHAT = 50;
+  const MAX_CHAT_IMAGE_TOTAL_BYTES = 12 * 1024 * 1024;
+  const roomMessages = new Map<string, RoomChatMessage[]>();
+  const chatRateMap = new Map<string, { count: number; resetAt: number }>();
+  let totalChatImageBytes = 0;
+
+  function trimChatImages() {
+    if (totalChatImageBytes <= MAX_CHAT_IMAGE_TOTAL_BYTES) return;
+    const withImages: RoomChatMessage[] = [];
+    for (const list of roomMessages.values()) {
+      for (const item of list) if (item.image) withImages.push(item);
+    }
+    withImages.sort((a, b) => a.time - b.time);
+    for (const item of withImages) {
+      if (totalChatImageBytes <= MAX_CHAT_IMAGE_TOTAL_BYTES) break;
+      totalChatImageBytes = Math.max(0, totalChatImageBytes - item.image!.length);
+      delete item.image;
+    }
+  }
   let nodeIp: string;
   let ipSource: string;
   let lanIpForRouter = '127.0.0.1';
@@ -408,7 +438,7 @@ async function main(): Promise<void> {
   }
   async function manage(req: IncomingMessage, res: ServerResponse) {
     const b = await readJsonBody<{ password?: string; action: string; identity?: string; name?: string;
-      code?:string;category?:string;ticket?:string;badge?:string;rights?:string[];color?:string;separate?:boolean;before?:string;allowed?:string[];limit?:number;icon?:string;
+      code?:string;category?:string;ticket?:string;badge?:string;rights?:string[];color?:string;separate?:boolean;before?:string;allowed?:string[];limit?:number;bitrate?:number;icon?:string;
       room?: string; days?: 0 | 7 | 30; enabled?: boolean; blockIp?: boolean }>(req);
     const ip = getRemoteIp(req);
     const caller=[...sessions.values()].find(s=>sameSecret(b.ticket,s.ticket)&&s.ip===ip&&s.ws.readyState===WebSocket.OPEN);
@@ -530,6 +560,11 @@ async function main(): Promise<void> {
         if(b.action==='delete'){
           if(config.rooms.length===1)return fail('Нужна хотя бы одна комната.');
           config.rooms=config.rooms.filter(r=>r!==room);
+          const dropped = roomMessages.get(room.id);
+          if (dropped) {
+            for (const m of dropped) if (m.image) totalChatImageBytes = Math.max(0, totalChatImageBytes - m.image.length);
+            roomMessages.delete(room.id);
+          }
           log(actor,'Удалена комната',room.name);
           if((await mod.service.listRooms([room.id])).length)await mod.service.deleteRoom(room.id);
           for(const s of sessions.values())if(s.voice===room.id){s.voice=undefined;s.state.roomId=null;}
@@ -541,8 +576,10 @@ async function main(): Promise<void> {
           log(actor,'Порядок комнат',room.name);
         }else{
           if(!Number.isInteger(b.limit)||b.limit!<0||b.limit!>999||!Array.isArray(b.allowed)||b.allowed.some(x=>x!=='closed'&&!config.badges.some(r=>r.id===x)))return fail('Проверьте ограничения.');
+          if(b.bitrate!==undefined && b.bitrate!==64 && b.bitrate!==96 && b.bitrate!==128)return fail('Проверьте битрейт канала.');
           room.limit=b.limit;room.allowed=b.allowed;
-          log(actor,'Доступ в комнату',room.name);
+          if(b.bitrate!==undefined)room.bitrate=b.bitrate;
+          log(actor,'Настройки комнаты',room.name+(b.bitrate?` · ${b.bitrate} кбит/с`:''));
           await syncRights();
         }
       } else if(b.action==='move'||b.action==='disconnect'){
@@ -793,6 +830,87 @@ async function main(): Promise<void> {
           'X-Content-Type-Options':'nosniff','Access-Control-Allow-Origin':'vcapp://app',
         });
         fs.createReadStream(asset.file).pipe(res);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/room-chat/history') {
+        const ip = getRemoteIp(req);
+        const b = await readJsonBody<{ ticket?: string; roomId?: string }>(req);
+        const caller = [...sessions.values()].find(s => sameSecret(b.ticket, s.ticket) && s.ip === ip && s.ws.readyState === WebSocket.OPEN);
+        if (!caller) { recordAuthFailure(ip); sendJson(res, 403, { ok: false, error: 'Войдите на сервер.' }); return; }
+        const room = config.rooms.find(r => r.id === b.roomId);
+        if (!room || (!admit(caller, room) && caller.state.roomId !== room.id)) {
+          sendJson(res, 403, { ok: false, error: 'Нет доступа к комнате.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, messages: roomMessages.get(room.id) || [] });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/room-chat') {
+        const ip = getRemoteIp(req);
+        const b = await readJsonBody<{ ticket?: string; roomId?: string; text?: string; image?: string }>(req, 512 * 1024);
+        const caller = [...sessions.values()].find(s => sameSecret(b.ticket, s.ticket) && s.ip === ip && s.ws.readyState === WebSocket.OPEN);
+        if (!caller) { recordAuthFailure(ip); sendJson(res, 403, { ok: false, error: 'Войдите на сервер.' }); return; }
+        const room = config.rooms.find(r => r.id === b.roomId);
+        if (!room || (!admit(caller, room) && caller.state.roomId !== room.id)) {
+          sendJson(res, 403, { ok: false, error: 'Нет доступа к комнате.' });
+          return;
+        }
+        const now = Date.now();
+        const rate = chatRateMap.get(caller.state.identity);
+        if (!rate || now >= rate.resetAt) {
+          chatRateMap.set(caller.state.identity, { count: 1, resetAt: now + 5000 });
+        } else if (rate.count >= 6) {
+          sendJson(res, 429, { ok: false, error: 'Слишком частая отправка сообщений. Подождите пару секунд.' });
+          return;
+        } else {
+          rate.count += 1;
+        }
+        if (chatRateMap.size > 500) {
+          for (const [k, v] of chatRateMap) if (now >= v.resetAt) chatRateMap.delete(k);
+        }
+        const text = typeof b.text === 'string' ? b.text.trim().slice(0, 800) : '';
+        let image: string | undefined;
+        if (typeof b.image === 'string' && b.image) {
+          try {
+            image = validateChatWebP(b.image);
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Некорректное изображение.' });
+            return;
+          }
+        }
+        if (!text && !image) {
+          sendJson(res, 400, { ok: false, error: 'Введите текст или прикрепите изображение.' });
+          return;
+        }
+        const message: RoomChatMessage = {
+          id: randomUUID(),
+          roomId: room.id,
+          identity: caller.state.identity,
+          name: caller.state.name,
+          time: now,
+          text,
+          ...(image ? { image } : {}),
+        };
+        const list = roomMessages.get(room.id) || [];
+        list.push(message);
+        while (list.length > MAX_ROOM_CHAT) {
+          const removed = list.shift();
+          if (removed?.image) totalChatImageBytes = Math.max(0, totalChatImageBytes - removed.image.length);
+        }
+        if (image) {
+          totalChatImageBytes += image.length;
+          trimChatImages();
+        }
+        roomMessages.set(room.id, list);
+        const payload = JSON.stringify({ type: 'roomChat', message });
+        for (const s of sessions.values()) {
+          if (s.ws.readyState === WebSocket.OPEN && (admit(s, room) || s.state.roomId === room.id)) {
+            s.ws.send(payload);
+          }
+        }
+        sendJson(res, 200, { ok: true, message });
         return;
       }
 

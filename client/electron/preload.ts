@@ -20,6 +20,7 @@ const api = {
   hostNetworks: () => ipcRenderer.invoke('host:networks'),
   prove: (nonce:string) => ipcRenderer.invoke('device:proof',nonce),
   copyInvite: (value: string) => ipcRenderer.invoke('invite:copy', value),
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('app:open-external', url),
   hostStatus: (): Promise<HostStatus[]> => ipcRenderer.invoke('host:status'),
   startHost: (options: HostOptions): Promise<string | undefined> => ipcRenderer.invoke('host:start', options),
   stopHost: (id?: string): Promise<void> => ipcRenderer.invoke('host:stop', id),

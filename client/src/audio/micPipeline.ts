@@ -137,10 +137,10 @@ export class MicPipeline {
     source.connect(monoIn);
     this.monoInNode = monoIn;
 
-    // High-pass filter at 85Hz to attenuate low-frequency rumble before denoising
+    // High-pass filter at 75Hz to remove low rumble without thinning natural voice warmth
     const highPass = ctx.createBiquadFilter();
     highPass.type = 'highpass';
-    highPass.frequency.value = options.highPassEnabled ? 85 : 10;
+    highPass.frequency.value = options.highPassEnabled ? 75 : 10;
     highPass.Q.value = 0.707;
     highPass.channelCount = 1;
     highPass.channelCountMode = 'explicit';
@@ -210,24 +210,24 @@ export class MicPipeline {
     afterDenoiser.connect(postNeuralSplitter);
     this.postNeuralSplitter = postNeuralSplitter;
 
-    // Optional presence EQ (+2.8 dB at 3.5 kHz)
+    // Optional presence EQ (+2.2 dB at 3.8 kHz)
     const clarityEq = ctx.createBiquadFilter();
     clarityEq.type = 'peaking';
-    clarityEq.frequency.value = 3500;
-    clarityEq.Q.value = 1.1;
-    clarityEq.gain.value = options.clarityEqEnabled ? 2.8 : 0;
+    clarityEq.frequency.value = 3800;
+    clarityEq.Q.value = 0.9;
+    clarityEq.gain.value = options.clarityEqEnabled ? 2.2 : 0;
     clarityEq.channelCount = 1;
     clarityEq.channelCountMode = 'explicit';
     postNeuralSplitter.connect(clarityEq, 0, 0);
     this.clarityEqNode = clarityEq;
 
-    // Dynamics compressor with dry/wet bypass
+    // Gentle voice compressor with dry/wet bypass (preserves consonant transients)
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -22;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 4.2;
-    compressor.attack.value = 0.005;
-    compressor.release.value = 0.14;
+    compressor.threshold.value = -18;
+    compressor.knee.value = 16;
+    compressor.ratio.value = 2.2;
+    compressor.attack.value = 0.015;
+    compressor.release.value = 0.18;
     compressor.channelCount = 1;
     compressor.channelCountMode = 'explicit';
 
@@ -237,8 +237,8 @@ export class MicPipeline {
     compWet.channelCountMode = 'explicit';
     compDry.channelCount = 1;
     compDry.channelCountMode = 'explicit';
-    // Slight makeup gain (+2.5 dB -> ~1.33x) on compressed path to keep level even
-    compWet.gain.value = options.compressorEnabled ? 1.32 : 0;
+    // Gentle makeup gain (+1.3 dB -> ~1.16x) to keep voice natural and open
+    compWet.gain.value = options.compressorEnabled ? 1.16 : 0;
     compDry.gain.value = options.compressorEnabled ? 0 : 1;
 
     const postCompMerge = ctx.createGain();
@@ -362,7 +362,7 @@ export class MicPipeline {
           } else {
             if (level >= closeThr) {
               this.lastAboveCloseAt = now;
-            } else if (now - this.lastAboveCloseAt >= 280) {
+            } else if (now - this.lastAboveCloseAt >= 320) {
               this.gateCurrentlyOpen = false;
             }
           }
@@ -381,14 +381,14 @@ export class MicPipeline {
       const speaking = open && level > 2 && !this.muted;
       this.isSpeakingNow = speaking;
       this.onLevel?.(this.muted && !this.monitorEnabled ? 0 : level, speaking);
-    }, 30);
+    }, 15);
   }
 
   private applyGate(open: boolean): void {
     if (!this.gateGain || !this.ctx) return;
     const target = open ? 1 : 0;
-    // Fast 6ms attack prevents clipping first consonant; smooth 45ms release avoids abrupt cut
-    this.gateGain.gain.setTargetAtTime(target, this.ctx.currentTime, open ? 0.006 : 0.045);
+    // Fast 4ms attack prevents clipping first consonant; smooth 50ms release avoids abrupt cut
+    this.gateGain.gain.setTargetAtTime(target, this.ctx.currentTime, open ? 0.004 : 0.05);
   }
 
   public updateControls(params: {
@@ -414,13 +414,13 @@ export class MicPipeline {
       this.outputGainNode.gain.setTargetAtTime(g, now, 0.015);
     }
     if (params.highPassEnabled !== undefined && this.highPassNode && this.ctx) {
-      this.highPassNode.frequency.setTargetAtTime(params.highPassEnabled ? 85 : 10, now, 0.02);
+      this.highPassNode.frequency.setTargetAtTime(params.highPassEnabled ? 75 : 10, now, 0.02);
     }
     if (params.clarityEqEnabled !== undefined && this.clarityEqNode && this.ctx) {
-      this.clarityEqNode.gain.setTargetAtTime(params.clarityEqEnabled ? 2.8 : 0, now, 0.02);
+      this.clarityEqNode.gain.setTargetAtTime(params.clarityEqEnabled ? 2.2 : 0, now, 0.02);
     }
     if (params.compressorEnabled !== undefined && this.compWetGain && this.compDryGain && this.ctx) {
-      this.compWetGain.gain.setTargetAtTime(params.compressorEnabled ? 1.32 : 0, now, 0.02);
+      this.compWetGain.gain.setTargetAtTime(params.compressorEnabled ? 1.16 : 0, now, 0.02);
       this.compDryGain.gain.setTargetAtTime(params.compressorEnabled ? 0 : 1, now, 0.02);
     }
     if (params.monitorEnabled !== undefined) {

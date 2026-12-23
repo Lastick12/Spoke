@@ -29,12 +29,29 @@ export function Roles({badges,rank,run,can,owner,session}:{session:ServerSession
  </fieldset></>
 }
 export function RoomAccess({room,badges,run,expanded}:{expanded?:boolean;room:RoomInfo;badges:Badge[];run:Run}){
- const [allowed,set]=useState(room.allowed||[]),[limit,num]=useState(room.limit||0);
- return <details open={expanded}><summary>Доступ и лимит · {room.name}</summary>
- <label>Мест (0 — без ограничения) <input type="number" min={0} max={999} value={limit} onChange={e=>num(+e.target.value)}/></label>
- <p>Если ничего не выбрано, вход открыт для всех.</p>
- <div className="rights">{[...badges,{id:'closed',name:'Только администрация'}].map(b=><label key={b.id}><input type="checkbox" checked={allowed.includes(b.id)} onChange={e=>set(e.target.checked?b.id==='closed'?['closed']:[...allowed.filter(x=>x!=='closed'),b.id]:allowed.filter(x=>x!==b.id))}/> {b.name}</label>)}</div>
- <button className="btn-ghost" onClick={()=>run({action:'access',room:room.id,allowed,limit})}>Применить</button></details>
+ const [allowed,set]=useState(room.allowed||[]),[limit,num]=useState(room.limit||0),[bitrate,setBitrate]=useState(room.bitrate||96);
+ const body = <div className="room-access-body">
+  <div className="room-access-grid">
+   <label className="field"><span>Битрейт голоса</span>
+    <select value={bitrate} onChange={e=>setBitrate(Number(e.target.value))}>
+     <option value={64}>64 кбит/с · Стандарт</option>
+     <option value={96}>96 кбит/с · Высокий</option>
+     <option value={128}>128 кбит/с · Студийный</option>
+    </select>
+   </label>
+   <label className="field"><span>Лимит мест (0 — без лимита)</span>
+    <input type="number" min={0} max={999} value={limit} onChange={e=>num(Math.max(0,Math.min(999,Number(e.target.value)||0)))}/>
+   </label>
+  </div>
+  <div className="room-access-roles">
+   <span className="hig-section-label">Доступ по ролям</span>
+   <p className="help-text">Если ничего не выбрано, вход открыт для всех участников.</p>
+   <div className="rights">{[...badges,{id:'closed',name:'Только администрация'}].map(b=><label key={b.id}><input type="checkbox" checked={allowed.includes(b.id)} onChange={e=>set(e.target.checked?b.id==='closed'?['closed']:[...allowed.filter(x=>x!=='closed'),b.id]:allowed.filter(x=>x!==b.id))}/><span>{b.name}</span></label>)}</div>
+  </div>
+  <div className="room-access-actions"><button type="button" className="btn-primary btn-xs" onClick={()=>run({action:'access',room:room.id,allowed,limit,bitrate})}>Применить</button></div>
+ </div>;
+ if (expanded) return <div className="room-access-panel">{body}</div>;
+ return <details className="room-access-details"><summary>Настройки и доступ · {room.bitrate || 96} кбит/с{room.limit ? ` · до ${room.limit}` : ''}</summary>{body}</details>;
 }
 export function Members({users,badges,rooms,menu,drag,owner,session}:{session:ServerSession;owner:Badge;users:ParticipantPresence[];badges:Badge[];rooms:RoomInfo[];menu:(e:React.MouseEvent,p:ParticipantPresence)=>void;drag:(p:ParticipantPresence)=>React.HTMLAttributes<HTMLElement>}){
  const groups = [...(owner.separate ? [owner] : []), ...badges.filter(b => b.separate), {id:'rest', name:'В сети'}];

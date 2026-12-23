@@ -1,5 +1,5 @@
 import { mediaRoom } from './network/media';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LocalAudioTrack,
   LocalVideoTrack,
@@ -10,6 +10,8 @@ import {
   Track,
   ConnectionState,
   DisconnectReason,
+  VideoQuality,
+  VideoPreset,
 } from 'livekit-client';
 import {
   Volume2,
@@ -38,26 +40,29 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { HostPanel } from './components/HostPanel';
+import './components/management.css';
 import { ConnectScreen } from './components/ConnectScreen';
-import { ScreenShareModal } from './components/ScreenShareModal';
 import {Members,badgeColor,roleColorStyle,RoomAccess} from './components/Roles';
 import {Dialog} from './components/Dialog';
 import {DevicePicker} from './components/DevicePicker';
 import {FloatingMenu} from './components/FloatingMenu';
 import { Avatar } from './components/Avatar';
-import {Folder, Pencil, SlidersHorizontal, AudioLines,Users,UserRoundPlus,ChevronDown} from 'lucide-react';
+import {Folder, MessageSquare, Pencil, SlidersHorizontal, AudioLines,Users,UserRoundPlus,ChevronDown} from 'lucide-react';
 import { QuickSearch } from './components/QuickSearch';
 import { SignalScene } from './components/SignalScene';
 import { matchesEntry, ServerRail, useServerLibrary } from './components/ServerRail';
-import { Management, Actions, canModerate } from './components/Management';
-import { SettingsModal } from './components/SettingsModal';
-import { StreamViewer } from './components/StreamViewer';
+import { Actions, canModerate } from './components/moderationActions';
 import { MicPipeline, type ActiveDenoiserStatus } from './audio/micPipeline';
 import { NativeLoopbackAudio } from './audio/loopbackPlayer';
 import { RemoteAudioManager } from './audio/remoteAudioManager';
 import { playCue, setCustomSounds, setDoNotDisturb, setSoundsEnabled } from './audio/sounds';
-import { ProfileCard } from './components/ProfileCard';
+
+const ScreenShareModal = lazy(() => import('./components/ScreenShareModal').then(m => ({ default: m.ScreenShareModal })));
+const Management = lazy(() => import('./components/Management').then(m => ({ default: m.Management })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
+const StreamViewer = lazy(() => import('./components/StreamViewer').then(m => ({ default: m.StreamViewer })));
+const ProfileCard = lazy(() => import('./components/ProfileCard').then(m => ({ default: m.ProfileCard })));
+const RoomChat = lazy(() => import('./components/RoomChat').then(m => ({ default: m.RoomChat })));
 import { collectPeerStats, hasActiveMedia, setTransportMode } from './network/transportPatch';
 import { asWebSocket, fallbackServers, getRelay, login, post, savedLogin, ServerError, type Login } from './network/endpoints';
 import { rtcOptions } from './network/checkVoice';
@@ -79,6 +84,7 @@ import type {
   ParticipantPresence,
   RoomInfo,
   HostStatus,
+  StreamQualityMode,
   UpdateManifest,
   UpdateSource,
   UserSettings,
@@ -175,6 +181,12 @@ export const App: React.FC = () => {
   },[]);
   const [roomMenu,setRoomMenu]=useState<{r?:RoomInfo;x:number;y:number}|null>(null);
   const [membersOpen,showMembers]=useState(()=>localStorage.getItem('members')!=='hide');
+  const [chatOpen, setChatOpen] = useState(false);
+  const [streamQualities, setStreamQualities] = useState<Record<string, StreamQualityMode>>({});
+  const streamQualitiesRef = useRef<Record<string, StreamQualityMode>>({});
+  const shareAdaptiveRef = useRef<{ baseBps: number; throttled: boolean; highLoss: number; lowLoss: number }>({
+    baseBps: 0, throttled: false, highLoss: 0, lowLoss: 0,
+  });
   const [dragging,setDragging]=useState<{kind:'room';id:string}|{kind:'category';name:string}|ParticipantPresence|null>(null);
   const [management, setManagement] = useState<{tab?:number;room?:string;remove?:RoomInfo; ban?: ParticipantPresence } | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -222,6 +234,8 @@ export const App: React.FC = () => {
   const micPipelineRef = useRef<MicPipeline>(new MicPipeline());
   const nativeLoopbackRef = useRef<NativeLoopbackAudio>(new NativeLoopbackAudio());
   const publishedMicRef = useRef<LocalAudioTrack | null>(null);
+  const activeRoomBitrateRef = useRef<number>(96);
+  const publishedBitrateRef = useRef<number>(0);
   const publishedShareVideoRef = useRef<LocalVideoTrack | null>(null);
   const publishedShareAudioRef = useRef<LocalAudioTrack | null>(null);
   const remoteAudioRef = useRef<RemoteAudioManager>(new RemoteAudioManager());
@@ -770,12 +784,14 @@ export const App: React.FC = () => {
 
       const localAudio = new LocalAudioTrack(rawProcessedTrack, undefined, false);
       publishedMicRef.current = localAudio;
+      const targetBitrate = cfg.voiceOnly ? 24_000 : (activeRoomBitrateRef.current || 96) * 1000;
+      publishedBitrateRef.current = targetBitrate;
 
       await room.localParticipant.publishTrack(localAudio, {
         source: Track.Source.Microphone,
-        dtx: true,
-        red: true,
-        audioPreset: { maxBitrate: cfg.voiceOnly ? 20_000 : 64_000 },
+        dtx: cfg.voiceOnly,
+        red: cfg.voiceOnly,
+        audioPreset: { maxBitrate: targetBitrate },
       });
     },
     [micTestEnabled, pttPressed, sendPresence],
@@ -1111,8 +1127,8 @@ export const App: React.FC = () => {
           signal.throwIfAborted();
           setJoinStep(settingsRef.current.devMode ? 'Подключаю голос · ' + routeLabel(route) : 'Подключаю голос…');
           const room = await mediaRoom(session.mediaKey, {
-            adaptiveStream: false, dynacast: true,
-            publishDefaults: { simulcast: false, backupCodec: false },
+            adaptiveStream: true, dynacast: true,
+            publishDefaults: { simulcast: true, backupCodec: false },
           });
           if (signal.aborted) { await room.disconnect(); return; }
           lkRoomRef.current = room;
@@ -1133,6 +1149,7 @@ export const App: React.FC = () => {
           }
           refreshAvailableStreams(room);
           setJoinStep('Подключаю микрофон');
+          activeRoomBitrateRef.current = target.snapshot().rooms.find(r => r.id === roomId)?.bitrate || 96;
           try {
             await publishProcessedMic(room);
           } catch {
@@ -1350,12 +1367,22 @@ export const App: React.FC = () => {
         } else {
           const localVideo = new LocalVideoTrack(rawVideo, undefined, false);
           publishedShareVideoRef.current = localVideo;
+          const useSimulcast = preset.codec !== 'av1';
+          const simulcastLayers: VideoPreset[] = useSimulcast
+            ? (preset.resolution === '720p'
+                ? [new VideoPreset(854, 480, Math.min(900_000, Math.round(maxBitrateBps * 0.45)), Math.min(24, preset.fps))]
+                : [
+                    new VideoPreset(1280, 720, Math.min(2_200_000, Math.round(maxBitrateBps * 0.45)), Math.min(30, preset.fps)),
+                    new VideoPreset(854, 480, 800_000, 15),
+                  ])
+            : [];
+          shareAdaptiveRef.current = { baseBps: maxBitrateBps, throttled: false, highLoss: 0, lowLoss: 0 };
 
           await room.localParticipant.publishTrack(localVideo, {
             source: Track.Source.ScreenShare,
-            simulcast: false,
+            simulcast: useSimulcast,
             backupCodec: false,
-            scalabilityMode: 'L1T1',
+            ...(useSimulcast ? { screenShareSimulcastLayers: simulcastLayers } : { scalabilityMode: 'L2T2_KEY' }),
             videoCodec: preset.codec,
             degradationPreference: degradationPref,
             screenShareEncoding: {
@@ -1433,6 +1460,19 @@ export const App: React.FC = () => {
     remoteAudioRef.current.ensureAllPlaying();
   }, []);
 
+  const applyStreamQuality = useCallback((identity: string, mode: StreamQualityMode) => {
+    streamQualitiesRef.current = { ...streamQualitiesRef.current, [identity]: mode };
+    setStreamQualities(prev => ({ ...prev, [identity]: mode }));
+    const participant = lkRoomRef.current?.remoteParticipants.get(identity);
+    if (!participant) return;
+    for (const pub of participant.trackPublications.values()) {
+      if (pub.source === Track.Source.ScreenShare) {
+        const quality = mode === 'low' ? VideoQuality.LOW : mode === 'medium' ? VideoQuality.MEDIUM : VideoQuality.HIGH;
+        pub.setVideoQuality(quality);
+      }
+    }
+  }, []);
+
   // Subscribe/unsubscribe to individual streams (supports 2+ streams side-by-side)
   const openStreamViewer = useCallback(
     (stream: AvailableStream) => {
@@ -1458,6 +1498,8 @@ export const App: React.FC = () => {
 
       videoPub?.setSubscribed(true);
       audioPub?.setSubscribed(true);
+      const qMode = streamQualitiesRef.current[stream.identity] || 'auto';
+      videoPub?.setVideoQuality(qMode === 'low' ? VideoQuality.LOW : qMode === 'medium' ? VideoQuality.MEDIUM : VideoQuality.HIGH);
       setWatchedTracksMap((prev) => ({ ...prev, [stream.identity]: videoPub?.track || null }));
 
       if (audioPub?.track?.mediaStreamTrack) {
@@ -1552,6 +1594,54 @@ export const App: React.FC = () => {
         udpHighLossStreakRef.current = 0;
         if (s.protocol === 'TCP' || (s.packetLossPct !== null && s.packetLossPct < 2)) {
           setUdpLossWarning(null);
+        }
+      }
+
+      // Adaptive stream quality: downshift auto-mode viewers and sender bitrate under sustained packet loss
+      if (s.packetLossPct !== null) {
+        if (lkRoomRef.current && watchedIdsRef.current.size > 0) {
+          for (const id of watchedIdsRef.current) {
+            if ((streamQualitiesRef.current[id] || 'auto') !== 'auto') continue;
+            const part = lkRoomRef.current.remoteParticipants.get(id);
+            if (!part) continue;
+            for (const pub of part.trackPublications.values()) {
+              if (pub.source !== Track.Source.ScreenShare) continue;
+              if (s.packetLossPct >= 9) pub.setVideoQuality(VideoQuality.LOW);
+              else if (s.packetLossPct >= 5) pub.setVideoQuality(VideoQuality.MEDIUM);
+              else if (s.packetLossPct < 2) pub.setVideoQuality(VideoQuality.HIGH);
+            }
+          }
+        }
+        const adaptive = shareAdaptiveRef.current;
+        const sender = publishedShareVideoRef.current?.sender;
+        if (streamingRef.current && sender && adaptive.baseBps > 0) {
+          if (s.packetLossPct >= 6) {
+            adaptive.highLoss += 1;
+            adaptive.lowLoss = 0;
+            if (!adaptive.throttled && adaptive.highLoss >= 2) {
+              adaptive.throttled = true;
+              try {
+                const params = sender.getParameters();
+                if (params.encodings?.length) {
+                  params.encodings[0].maxBitrate = Math.max(800_000, Math.round(adaptive.baseBps * 0.65));
+                  await sender.setParameters(params);
+                }
+              } catch { /* ignore */ }
+            }
+          } else if (s.packetLossPct < 2) {
+            adaptive.highLoss = 0;
+            adaptive.lowLoss += 1;
+            if (adaptive.throttled && adaptive.lowLoss >= 6) {
+              adaptive.throttled = false;
+              try {
+                const params = sender.getParameters();
+                if (params.encodings?.length) {
+                  params.encodings[0].maxBitrate = adaptive.baseBps;
+                  await sender.setParameters(params);
+                }
+              } catch { /* ignore */ }
+            }
+          }
         }
       }
     }, 2000);
@@ -1819,9 +1909,74 @@ export const App: React.FC = () => {
     return map;
   }, [rooms]);
 
+  const activeRoomBitrate = voiceRoom?.bitrate || 96;
+  useEffect(() => {
+    activeRoomBitrateRef.current = activeRoomBitrate;
+    const room = lkRoomRef.current;
+    const targetBitrate = settingsRef.current.voiceOnly ? 24_000 : activeRoomBitrate * 1000;
+    if (
+      room &&
+      voiceConnState === 'connected' &&
+      activeRoomId &&
+      publishedBitrateRef.current > 0 &&
+      publishedBitrateRef.current !== targetBitrate
+    ) {
+      void publishProcessedMic(room).catch(() => {});
+    }
+  }, [activeRoomBitrate, activeRoomId, voiceConnState, publishProcessedMic]);
+
+  useEffect(() => {
+    view?.setOpenChatRoom(!hubOpen && chatOpen && visibleRoomId ? visibleRoomId : null);
+  }, [view, hubOpen, chatOpen, visibleRoomId]);
+
   if (!settingsLoaded) {
     return <div className="connect-shell">Загрузка...</div>;
   }
+
+  const settingsModal = showSettingsModal && (
+    <Suspense fallback={null}>
+    <SettingsModal
+      settings={settings}
+      networkFirst={networkTab}
+      session={session}
+      lobbyConnected={audioConnected}
+      voiceSession={audioSession || session}
+      backupCount={backups.length}
+      micLevel={micLevel}
+      activeDenoiser={activeDenoiser}
+      micTestEnabled={micTestEnabled}
+      micTestError={micTestError}
+      netStats={netStats}
+      onToggleMicTest={handleToggleMicTest}
+      onChange={updateSettings}
+      onClose={() => setShowSettingsModal(false)}
+      availableUpdate={availableUpdate?.manifest || null}
+      updatingApp={updatingApp}
+      checkingUpdates={checkingUpdates}
+      updateCheckStatus={updateCheckStatus}
+      onCheckUpdates={() => void checkGithubUpdates(true)}
+      onApplyUpdate={() => void handleApplyUpdate()}
+    />
+    </Suspense>
+  );
+
+  const toastStack = toasts.length > 0 && (
+    <div className="toast-stack" role="region" aria-label="Уведомления" aria-live="polite">
+      {toasts.map(item => (
+        <div key={item.id} className={`toast toast-${item.tone}`} role="status">
+          <span>{item.text}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Закрыть уведомление"
+            onClick={() => setToasts(prev => prev.filter(t => t.id !== item.id))}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
 
   const inHub = !session || hubOpen;
   const openHub = (adding: boolean) => {
@@ -1866,8 +2021,11 @@ export const App: React.FC = () => {
         updatingApp={updatingApp}
         updateError={updateError}
         onApplyUpdate={() => void handleApplyUpdate()}
+        onOpenSettings={() => { setNetworkTab(false); setShowSettingsModal(true); }}
       />
       {library.dialogs}
+      {settingsModal}
+      {toastStack}
     </div>;
   }
 
@@ -2120,9 +2278,10 @@ export const App: React.FC = () => {
             {inviteCopied?<Check size={18}/>:<UserRoundPlus size={18}/>}
           </button>
           {menu&&<div className="server-options">
-            {managementTab>=0&&session.secureRoles&&!lobbyProblem&&<button className="manage-open" onClick={()=>setManagement({tab:managementTab})}><Settings size={16}/>Управление сервером</button>}
-            {mayManage&&<button onClick={()=>setAddingRoom(true)}><Plus size={16}/>Создать комнату</button>}
-            <button className="mod-danger" onClick={()=>void handleDisconnectServer()} title="Выйти с сервера"><LogOut size={16}/>Выйти с сервера</button>
+            {managementTab>=0&&session.secureRoles&&!lobbyProblem&&<button className="manage-open" onClick={()=>setManagement({tab:managementTab})}><Settings size={15}/>Управление сервером</button>}
+            {mayManage&&<button onClick={()=>setAddingRoom(true)}><Plus size={15}/>Создать комнату</button>}
+            {(mayManage || (managementTab>=0&&session.secureRoles&&!lobbyProblem)) && <div className="menu-sep" role="separator"/>}
+            <button className="mod-danger" onClick={()=>void handleDisconnectServer()} title="Выйти с сервера"><LogOut size={15}/>Выйти с сервера</button>
           </div>}
         </div>
 
@@ -2304,13 +2463,26 @@ export const App: React.FC = () => {
           </div>
 
           <div className="network-bar">
-            <HostPanel onStop={async invite => {
-              const pin = new URL(invite).searchParams.get('fp');
-              if (pin && pin === session.fingerprint) await handleDisconnectServer();
-              else if (pin && pin === audioSession?.fingerprint) await leaveVoiceRoom(true);
-            }}/>
             {session.mediaKey&&<span className="secure-call" data-tip="Голос и видео зашифрованы" data-tip-pos="bottom"><ShieldCheck size={18} aria-label="Шифрование медиа включено"/></span>}
-            {session.secureRoles&&<button aria-label="Участники" data-tip={membersOpen ? 'Скрыть участников' : 'Показать участников'} data-tip-pos="bottom" aria-pressed={membersOpen} className="icon-btn" onClick={()=>{localStorage.setItem('members',membersOpen?'hide':'show');showMembers(!membersOpen)}}><Users size={18}/></button>}
+            {visibleRoomId && session.ticket && (
+              <button
+                type="button"
+                aria-label="Чат комнаты"
+                data-tip={chatOpen ? 'Скрыть чат комнаты' : 'Чат комнаты'}
+                data-tip-pos="bottom"
+                aria-pressed={chatOpen}
+                className="icon-btn chat-toggle-btn"
+                onClick={() => setChatOpen(v => !v)}
+              >
+                <MessageSquare size={18} />
+                {!chatOpen && (lobby.unreadByRoom[visibleRoomId] || 0) > 0 && (
+                  <span className="chat-unread-dot">
+                    {lobby.unreadByRoom[visibleRoomId] > 9 ? '9+' : lobby.unreadByRoom[visibleRoomId]}
+                  </span>
+                )}
+              </button>
+            )}
+            {session.secureRoles&&<button aria-label="Участники" data-tip={membersOpen && !chatOpen ? 'Скрыть участников' : 'Показать участников'} data-tip-pos="bottom" aria-pressed={membersOpen && !chatOpen} className="icon-btn" onClick={()=>{if(chatOpen){setChatOpen(false);showMembers(true);localStorage.setItem('members','show');}else{localStorage.setItem('members',membersOpen?'hide':'show');showMembers(!membersOpen);}}}><Users size={18}/></button>}
             <QuickSearch rooms={rooms} users={users} session={session} query={query} onQuery={search}
               onRoom={id => { if (!lobbyProblem) void joinVoiceRoom(id); }} onPerson={openProfile}/>
           </div>
@@ -2435,18 +2607,21 @@ export const App: React.FC = () => {
                       ? streamTitleRef.current
                       : presenceById.get(stream.identity)?.streamTitle;
                     return (
-                      <StreamViewer devMode={settings.devMode}
-                        key={stream.identity}
-                        streamerName={stream.name}
-                        streamTitle={sTitle}
-                        videoTrack={watchedTracksMap[stream.identity] || null}
-                        isLocal={stream.isLocal}
-                        compact={watchedStreamsList.length > 1}
-                        bitrateKbps={watchedStreamsList.length === 1 ? netStats.videoBitrateKbps : null}
-                        volumePct={settings.streamVolumes[stream.identity] ?? 100}
-                        onVolumeChange={(pct) => handleStreamVolume(stream.identity, pct)}
-                        onClose={() => closeStreamViewer(stream.identity)}
-                      />
+                      <Suspense fallback={null} key={stream.identity}>
+                        <StreamViewer devMode={settings.devMode}
+                          streamerName={stream.name}
+                          streamTitle={sTitle}
+                          videoTrack={watchedTracksMap[stream.identity] || null}
+                          isLocal={stream.isLocal}
+                          compact={watchedStreamsList.length > 1}
+                          bitrateKbps={watchedStreamsList.length === 1 ? netStats.videoBitrateKbps : null}
+                          volumePct={settings.streamVolumes[stream.identity] ?? 100}
+                          qualityMode={streamQualities[stream.identity] || 'auto'}
+                          onQualityChange={(mode) => applyStreamQuality(stream.identity, mode)}
+                          onVolumeChange={(pct) => handleStreamVolume(stream.identity, pct)}
+                          onClose={() => closeStreamViewer(stream.identity)}
+                        />
+                      </Suspense>
                     );
                   })}
                 </div>
@@ -2457,14 +2632,23 @@ export const App: React.FC = () => {
                 {activeParticipants.map((p) => {
                   const isMe = p.identity === settings.identity;
                   const speaking = isMe ? localSpeaking : Boolean(remoteSpeakingMap[p.identity] || p.speaking);
-                  const vol = settings.userVolumes[p.identity] ?? 100;
 
                   return (
                     <div
                       key={p.identity}
+                      tabIndex={0}
                       className={`participant-card ${speaking ? 'speaking' : ''}`}
                       style={{ '--participant-color': avatarColorFor(p) } as React.CSSProperties}
-                      {...drag(p)} onContextMenu={(e) => openParticipantMenu(e, p)}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          openProfile(p.identity);
+                        }
+                      }}
+                      onClick={(e) => {
+                        if (!(e.target as HTMLElement).closest('input,button,label')) openProfile(p.identity);
+                      }}
+                      onContextMenu={(e) => openParticipantMenu(e, p)}
                     >
                       <div className="card-top">
                         <Avatar person={p} session={session} className="big-avatar" speaking={speaking} color={avatarColorFor(p)}/>
@@ -2494,29 +2678,6 @@ export const App: React.FC = () => {
                           </div>
                         </div>
                       </div>
-
-                      {!isMe && (
-                        <div className="card-vol-row">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            style={{ width: 26, height: 26 }}
-                            onClick={() => handleUserVolume(p.identity, 'toggle')}
-                            title={vol === 0 ? 'Включить голос участника' : 'Выключить голос для себя'}
-                          >
-                            {vol === 0 ? <VolumeX size={15} color="#ef4444" /> : <Volume2 size={15} />}
-                          </button>
-                          <input
-                            type="range"
-                            aria-label={`Громкость · ${p.name}`}
-                            min={0}
-                            max={200}
-                            value={vol}
-                            onChange={(e) => handleUserVolume(p.identity, Number(e.target.value))}
-                          />
-                          <span className="vol-label">{vol}%</span>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -2525,8 +2686,23 @@ export const App: React.FC = () => {
             </>
           )}
         </div>
-        {membersOpen && session.secureRoles && <Members session={session} owner={ownerStyle} users={matchingUsers}
-          badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>}
+        {chatOpen && visibleRoomId && currentRoom && session.ticket ? (
+          <Suspense fallback={null}>
+            <RoomChat
+              roomId={visibleRoomId}
+              roomName={currentRoom.name}
+              session={session}
+              messages={lobby.chatByRoom[visibleRoomId] || []}
+              users={users}
+              badges={badges}
+              ownerStyle={ownerStyle}
+              onClose={() => setChatOpen(false)}
+            />
+          </Suspense>
+        ) : membersOpen && session.secureRoles ? (
+          <Members session={session} owner={ownerStyle} users={matchingUsers}
+            badges={badges} rooms={rooms} drag={drag} menu={openParticipantMenu}/>
+        ) : null}
         {!sidebarCollapsed && visibleRoomId && !watchedStreamsList.length && (
           <div className="call-actions" role="group" aria-label="Действия в звонке">
             <button type="button" aria-pressed={muted} disabled={limits.mic} onClick={toggleMute}
@@ -2551,6 +2727,7 @@ export const App: React.FC = () => {
         {sidebarCollapsed && dock}
       </main>
       {selfPopoverOpen && (
+        <Suspense fallback={null}>
         <ProfileCard
           mode="popover"
           person={selfView}
@@ -2575,11 +2752,13 @@ export const App: React.FC = () => {
               .catch(e => setVoiceError(e instanceof ServerError ? e.message : 'Не удалось применить действие.'));
           }}
         />
+        </Suspense>
       )}
       {person && (() => {
         const matchedStream = here && availableStreams.find(s => s.identity === person.identity);
         const isWatching = watchedIdentities.includes(person.identity);
         return (
+          <Suspense fallback={null}>
           <ProfileCard
             mode="modal"
             person={person}
@@ -2610,11 +2789,12 @@ export const App: React.FC = () => {
                 .catch(e => setVoiceError(e instanceof ServerError ? e.message : 'Не удалось применить действие.'));
             }}
           />
+          </Suspense>
         );
       })()}
       {editing&&<Dialog onClose={()=>editRoom(null)}>
         <div className="modal delete-room" onClick={e=>e.stopPropagation()}>
-          <div className="modal-header"><h2 id="dialog-title">{editing.category?'Категория комнаты':editing.rename?'Переименовать комнату':'Доступ и лимит мест'}</h2>
+          <div className="modal-header"><h2 id="dialog-title">{editing.category?'Категория комнаты':editing.rename?'Переименовать комнату':'Настройки комнаты'}</h2>
             <button className="icon-btn" title="Закрыть" onClick={()=>editRoom(null)}><X size={18}/></button>
           </div>
           <div className="modal-body">
@@ -2653,13 +2833,17 @@ export const App: React.FC = () => {
       {roomMenu&&<FloatingMenu x={roomMenu.x} y={roomMenu.y} className="context-menu mod-actions room-popup">
         {roomMenu.r&&<>
           <strong>{roomMenu.r.name}</strong>
-          <button onClick={()=>roomMenu.r!.id===visibleRoomId?void leaveVoiceRoom():void joinVoiceRoom(roomMenu.r!.id)}><Volume2 size={16}/>{roomMenu.r.id===visibleRoomId?'Отключиться':'Подключиться'}</button>
-          <button onClick={()=>handleCopyInvite(roomMenu.r!.id)}><UserRoundPlus size={16}/>Пригласить в комнату</button>
+          <button onClick={()=>roomMenu.r!.id===visibleRoomId?void leaveVoiceRoom():void joinVoiceRoom(roomMenu.r!.id)}><Volume2 size={15}/>{roomMenu.r.id===visibleRoomId?'Отключиться':'Подключиться'}</button>
+          <button onClick={()=>handleCopyInvite(roomMenu.r!.id)}><UserRoundPlus size={15}/>Пригласить в комнату</button>
           {mayManage&&<>
-            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true})}><Pencil size={16}/>Переименовать</button>
-            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true,category:true})}><Folder size={16}/>Категория…</button>
-            <button onClick={()=>editRoom({room:roomMenu.r!,rename:false})}><SlidersHorizontal size={16}/>Доступ и лимит мест</button>
-            {rooms.length>1&&<button className="mod-danger" onClick={()=>askDelete(roomMenu.r!)}><Trash2 size={16}/>Удалить комнату…</button>}
+            <div className="menu-sep" role="separator"/>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true})}><Pencil size={15}/>Переименовать</button>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:true,category:true})}><Folder size={15}/>Категория…</button>
+            <button onClick={()=>editRoom({room:roomMenu.r!,rename:false})}><SlidersHorizontal size={15}/>Настройки комнаты</button>
+            {rooms.length>1&&<>
+              <div className="menu-sep" role="separator"/>
+              <button className="mod-danger" onClick={()=>askDelete(roomMenu.r!)}><Trash2 size={15}/>Удалить комнату…</button>
+            </>}
           </>}
         </>}
       </FloatingMenu>}
@@ -2751,7 +2935,7 @@ export const App: React.FC = () => {
         );
       })()}
 
-      {management && <Management owner={ownerStyle} session={session} rooms={rooms} identity={settings.identity}
+      {management && <Suspense fallback={null}><Management owner={ownerStyle} session={session} rooms={rooms} identity={settings.identity}
         serverName={liveName || session.serverName} serverIcon={serverIcon} initialBan={management.ban}
         onClose={() => setManagement(null)} badges={badges} rank={rank} can={can} initialTab={management.tab??3} focusRoom={management.room} remove={management.remove}
         rotated={async (password, mediaKey) => {
@@ -2761,57 +2945,20 @@ export const App: React.FC = () => {
           enterServer(fresh, {}, false);
           setManagement(null);
           setNotice('Приглашения заменены. Отправьте участникам новые ссылки.');
-        }}/>}
+        }}/></Suspense>}
       {showShareModal && !settings.voiceOnly && (
+        <Suspense fallback={null}>
         <ScreenShareModal devMode={settings.devMode}
           preset={settings.sharePreset}
           isSwitching={isStreaming}
           onClose={() => setShowShareModal(false)}
           onStart={(sourceId, sourceName, preset) => void startScreenShare(sourceId, sourceName, preset)}
         />
+        </Suspense>
       )}
 
-      {showSettingsModal && (
-        <SettingsModal
-          settings={settings}
-          networkFirst={networkTab}
-          session={session}
-          lobbyConnected={audioConnected}
-          voiceSession={audioSession || session}
-          backupCount={backups.length}
-          micLevel={micLevel}
-          activeDenoiser={activeDenoiser}
-          micTestEnabled={micTestEnabled}
-          micTestError={micTestError}
-          netStats={netStats}
-          onToggleMicTest={handleToggleMicTest}
-          onChange={updateSettings}
-          onClose={() => setShowSettingsModal(false)}
-          availableUpdate={availableUpdate?.manifest || null}
-          updatingApp={updatingApp}
-          checkingUpdates={checkingUpdates}
-          updateCheckStatus={updateCheckStatus}
-          onCheckUpdates={() => void checkGithubUpdates(true)}
-          onApplyUpdate={() => void handleApplyUpdate()}
-        />
-      )}
-      {toasts.length > 0 && (
-        <div className="toast-stack" role="region" aria-label="Уведомления" aria-live="polite">
-          {toasts.map(item => (
-            <div key={item.id} className={`toast toast-${item.tone}`} role="status">
-              <span>{item.text}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Закрыть уведомление"
-                onClick={() => setToasts(prev => prev.filter(t => t.id !== item.id))}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      {settingsModal}
+      {toastStack}
     </div>
   );
 };

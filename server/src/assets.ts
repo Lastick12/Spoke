@@ -88,6 +88,16 @@ export function validateAsset(data: Buffer, kind: AssetKind): 'webp' | 'gif' {
   return 'webp';
 }
 
+export function validateChatWebP(base64: string, maxWidth = 1600, maxHeight = 1600, maxBytes = 220 * 1024): string {
+  const data = decodeBase64(base64, maxBytes);
+  const dimensions = webPDimensions(data);
+  if (!dimensions || dimensions.animated || !dimensions.width || !dimensions.height ||
+      dimensions.width > maxWidth || dimensions.height > maxHeight) {
+    throw new Error(`Изображение должно быть WebP не больше ${maxWidth} × ${maxHeight} и ${Math.round(maxBytes / 1024)} КБ.`);
+  }
+  return base64;
+}
+
 export function saveAsset(baseDir: string, kind: AssetKind, encoded: string): string {
   const maxDecode = kind === 'banner' ? bannerGifLimit.bytes : limits[kind].bytes;
   const data = decodeBase64(encoded, maxDecode);

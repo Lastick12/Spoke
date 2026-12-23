@@ -1,12 +1,14 @@
 import { useEffect, useSyncExternalStore, type MutableRefObject } from 'react';
-import type { Badge, ParticipantPresence, RoomInfo, UserSettings } from '../types';
+import type { Badge, ParticipantPresence, RoomChatMessage, RoomInfo, UserSettings } from '../types';
 import { fieldsFor, profileKey, publishProfile } from '../profiles';
-import { asWebSocket, type Login } from './endpoints';
+import { asWebSocket, post, type Login } from './endpoints';
 import { retryDelay } from './policy';
 
 const empty = {
   ownerStyle: {id:'owner', name:'Владелец', color:'#ffcd76', rights:[], separate:true} as Badge,
   users: [] as ParticipantPresence[], badges: [] as Badge[], rooms: [] as RoomInfo[], onlineCount: 0,
+  chatByRoom: {} as Record<string, RoomChatMessage[]>,
+  unreadByRoom: {} as Record<string, number>,
   move: null as { room: string | null } | null,
   restart: 0, serverName: '', serverIcon: '', limits: { mic: false, screen: false },
   connected: false, problem: '', offlineAt: null as number | null,
@@ -35,6 +37,34 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
   let publishing = false;
   let dirty = false;
   let abort = new AbortController();
+  let openChatRoomId: string | null = null;
+  const loadedChatRooms = new Set<string>();
+
+  const setOpenChatRoom = (roomId: string | null) => {
+    openChatRoomId = roomId;
+    if (roomId && state.unreadByRoom[roomId]) {
+      const next = { ...state.unreadByRoom };
+      delete next[roomId];
+      update({ unreadByRoom: next });
+    }
+    if (roomId && session.ticket && !loadedChatRooms.has(roomId)) {
+      loadedChatRooms.add(roomId);
+      void post(session.baseUrl, '/api/room-chat/history', {
+        ticket: session.ticket,
+        roomId,
+      }).then((res: { messages?: RoomChatMessage[] }) => {
+        if (!Array.isArray(res.messages)) return;
+        const existing = state.chatByRoom[roomId] || [];
+        const byId = new Map<string, RoomChatMessage>();
+        for (const m of res.messages) byId.set(m.id, m);
+        for (const m of existing) byId.set(m.id, m);
+        const merged = [...byId.values()].sort((a, b) => a.time - b.time).slice(-50);
+        update({ chatByRoom: { ...state.chatByRoom, [roomId]: merged } });
+      }).catch(() => {
+        loadedChatRooms.delete(roomId);
+      });
+    }
+  };
   const sync = async () => {
     if (!state.connected || socket?.readyState !== WebSocket.OPEN) return;
     announce(socket, login);
@@ -131,7 +161,26 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
               if(isCurrent())ws.send(JSON.stringify({type:'hello',identity,password:session.password,name:fields().displayName,status:fields().profileStatus,...proof}));
             }).catch(()=>ws.close(4001));
           }
-          if(message.type==='ticket')session.ticket=message.ticket;
+          if(message.type==='ticket'){
+            session.ticket=message.ticket;
+            loadedChatRooms.clear();
+            if (openChatRoomId) setOpenChatRoom(openChatRoomId);
+          }
+          if (message.type === 'roomChat' && message.message?.id && message.message?.roomId) {
+            const msg = message.message as RoomChatMessage;
+            const prev = state.chatByRoom[msg.roomId] || [];
+            if (!prev.some(item => item.id === msg.id)) {
+              const nextList = [...prev, msg].slice(-50);
+              const unread = openChatRoomId === msg.roomId || msg.identity === identity
+                ? state.unreadByRoom
+                : { ...state.unreadByRoom, [msg.roomId]: (state.unreadByRoom[msg.roomId] || 0) + 1 };
+              update({
+                chatByRoom: { ...state.chatByRoom, [msg.roomId]: nextList },
+                unreadByRoom: unread,
+              });
+            }
+            return;
+          }
           if (message.type === 'move') update({ move: { room: message.room } });
           if (message.type === 'pong' || message.type === 'state') seen = Date.now();
           if (message.type === 'limits') update({ limits: { mic: !!message.mic, screen: !!message.screen } });
@@ -175,7 +224,7 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
   }
 
   return {
-    login, sync,
+    login, sync, setOpenChatRoom,
     get socket() { return socket; },
     snapshot: () => state,
     subscribe(fn: () => void) {

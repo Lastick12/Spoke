@@ -39,6 +39,17 @@ export interface UpdateManifest {
 }
 
 export type UpdateSource = 'server' | 'github';
+export type StreamQualityMode = 'auto' | 'high' | 'medium' | 'low';
+
+export interface RoomChatMessage {
+  id: string;
+  roomId: string;
+  identity: string;
+  name: string;
+  time: number;
+  text: string;
+  image?: string;
+}
 
 export interface GithubUpdateCheckResult {
   ok: boolean;
@@ -73,7 +84,7 @@ export interface ParticipantPresence {
 
 export interface RoomInfo {
   category?:string;
-  limit?:number; allowed?:string[];
+  limit?:number; allowed?:string[]; bitrate?:number;
   id: string;
   name: string;
   isDefault?: boolean;
@@ -149,6 +160,7 @@ export interface UserSettings {
   transportMode: TransportMode;
   devMode: boolean;
   preferredDenoiser?: Exclude<DenoiserEngine, 'off'>;
+  audioPresetVersion?: number;
   voiceOnly: boolean;
   soundEffects: boolean;
   userVolumes: Record<string, number>; // identity -> 0..200
@@ -225,6 +237,7 @@ export interface VcElectronAPI {
   hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
   prove: (nonce:string) => Promise<{pub:string;proof:string}>;
   copyInvite: (value: string) => Promise<void>;
+  openExternal: (url: string) => Promise<boolean>;
   hostStatus: () => Promise<HostStatus[]>;
   startHost: (options: HostOptions) => Promise<string | undefined>;
   stopHost: (id?: string) => Promise<void>;

@@ -12,7 +12,22 @@ import {
   CornerDownLeft,
 } from 'lucide-react';
 import type { Track } from 'livekit-client';
+import type { StreamQualityMode } from '../types';
 import { collectVideoTrackTelemetry, type StreamVideoTelemetry } from '../network/transportPatch';
+
+const QUALITY_ORDER: StreamQualityMode[] = ['auto', 'high', 'medium', 'low'];
+const QUALITY_LABEL: Record<StreamQualityMode, string> = {
+  auto: 'Авто',
+  high: 'Макс',
+  medium: '720p',
+  low: '480p',
+};
+const QUALITY_FULL: Record<StreamQualityMode, string> = {
+  auto: 'Авто (адаптивное)',
+  high: 'Высокое',
+  medium: 'Среднее (720p)',
+  low: 'Низкое (480p)',
+};
 
 interface StreamViewerProps {
   streamerName: string;
@@ -23,6 +38,8 @@ interface StreamViewerProps {
   compact: boolean;
   bitrateKbps?: number | null;
   volumePct: number;
+  qualityMode?: StreamQualityMode;
+  onQualityChange?: (mode: StreamQualityMode) => void;
   onVolumeChange: (pct: number | 'toggle') => void;
   onClose: () => void;
 }
@@ -36,6 +53,8 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
   devMode,
   bitrateKbps,
   volumePct,
+  qualityMode = 'auto',
+  onQualityChange,
   onVolumeChange,
   onClose,
 }) => {
@@ -265,6 +284,21 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
             </div>
           )}
           <div className="stream-btn-group">
+            {!isLocal && onQualityChange && (
+              <button
+                type="button"
+                className={`stream-quality-btn ${qualityMode !== 'auto' ? 'active' : ''}`}
+                onClick={() => {
+                  const next = QUALITY_ORDER[(QUALITY_ORDER.indexOf(qualityMode) + 1) % QUALITY_ORDER.length];
+                  onQualityChange(next);
+                }}
+                aria-label={`Качество: ${QUALITY_FULL[qualityMode]}`}
+                data-tip={`Качество: ${QUALITY_FULL[qualityMode]}`}
+                data-tip-pos="bottom"
+              >
+                {QUALITY_LABEL[qualityMode]}
+              </button>
+            )}
             {devMode && (
             <button
               type="button"
@@ -329,6 +363,7 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
         {devMode && showStats && (
           <div className="stream-stats-hud">
             <div><span>Кодек</span><strong>{telemetry?.codec || '—'}</strong></div>
+            {!isLocal && <div><span>Режим</span><strong>{QUALITY_FULL[qualityMode]}</strong></div>}
             <div>
               <span>Кадр</span>
               <strong>

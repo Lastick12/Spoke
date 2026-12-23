@@ -52,13 +52,14 @@ export const DEFAULT_SETTINGS: UserSettings = {
   checkGithubUpdates: true,
   inputDeviceId: 'default',
   outputDeviceId: 'default',
-  denoiser: 'gtcrn',
+  denoiser: 'rnnoise',
   inputGainPct: 100,
   highPassEnabled: true,
   compressorEnabled: true,
   clarityEqEnabled: false,
-  echoCancellation: true,
+  echoCancellation: false,
   autoGainControl: false,
+  audioPresetVersion: 2,
   inputMode: 'vad',
   vadThreshold: 12,
   muteHotkey: 'F7',
@@ -85,6 +86,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
 const STORAGE_KEY = 'vc_client_settings_v1';
 
 function migrateDenoiser(saved: StoredUserSettings): DenoiserEngine {
+  if ((saved.audioPresetVersion ?? 1) < 2 && (!saved.denoiser || saved.denoiser === 'gtcrn')) {
+    return 'rnnoise';
+  }
   if (
     saved.denoiser === 'gtcrn' ||
     saved.denoiser === 'rnnoise' ||
@@ -94,7 +98,7 @@ function migrateDenoiser(saved: StoredUserSettings): DenoiserEngine {
     return saved.denoiser;
   }
   if (saved.rnnoiseEnabled === false) return 'webrtc';
-  return 'gtcrn';
+  return 'rnnoise';
 }
 
 function migrateBackgroundVisibility(saved: StoredUserSettings | null) {
@@ -119,10 +123,13 @@ export async function loadUserSettings(): Promise<UserSettings> {
   }
 
   const identity = saved?.identity || makeIdentity();
+  const legacyAudio = Boolean(saved && (saved.audioPresetVersion ?? 1) < 2);
   return {
     ...DEFAULT_SETTINGS,
     ...(saved || {}),
     denoiser: saved ? migrateDenoiser(saved) : DEFAULT_SETTINGS.denoiser,
+    echoCancellation: legacyAudio ? false : (saved?.echoCancellation ?? DEFAULT_SETTINGS.echoCancellation),
+    audioPresetVersion: 2,
     identity,
     avatarColor: saved?.avatarColor || pickAvatarColorForIdentity(identity),
     profileStatus: ['online','away','dnd','invisible'].includes(saved?.profileStatus || '') ? saved!.profileStatus! : 'online',
