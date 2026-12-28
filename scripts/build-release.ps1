@@ -65,7 +65,7 @@ try {
   }
   $check = Get-ChildItem -LiteralPath $deliver -Recurse -File -Force |
     Where-Object { $_.Name -in 'vc-settings.json','server-config.json','livekit.runtime.yaml' -or
-      $_.Name -match '\.(dpapi|pfx|key|pem|log|private\.json)$' }
+      $_.Name -match '\.(spoke|dpapi|pfx|key|pem|log|private\.json)$' }
   if ($check) { throw 'Unexpected local data in release' }
   Copy-Item -LiteralPath "$root\README.md" -Destination "$deliver\README.txt"
   Copy-Item -LiteralPath "$root\LICENSE" -Destination "$deliver\LICENSE.txt"

@@ -18,7 +18,7 @@ const statuses: { value: PresenceStatus; label: string }[] = [
 type EditorProps = {
   settings: UserSettings;
   session: ServerSession | null;
-  onChange: (patch: Partial<UserSettings>) => void;
+  onChange: (patch: Partial<UserSettings>) => Promise<boolean>;
   onSaved?: () => void;
 };
 
@@ -97,16 +97,20 @@ function ProfileEditor({ settings, scope, onChange, onSaved }: EditorProps & { s
       setError(err instanceof Error ? err.message : 'Не удалось обработать баннер.');
     } finally { setBusy(false); }
   };
-  const save = () => {
+  const save = async () => {
     if (!name.trim() || busy) return;
     const fields: ProfileFields = { displayName: name.trim(), avatarColor: color, profileStatus: status,
       about: about.trim(), customStatus: customStatus.trim(), avatar, animatedAvatar, banner, bannerType };
-    onChange(scope ? serverPatch(settings, scope, fields) : globalPatch(fields));
-    setSaved(true);
+    setBusy(true);
+    const ok = await onChange(scope ? serverPatch(settings, scope, fields) : globalPatch(fields));
+    setBusy(false);
+    setSaved(ok);
+    if (!ok) return setError('Не удалось сохранить профиль. Проверьте место на диске.');
+    setError('');
     onSaved?.();
   };
-  const reset = () => {
-    onChange(serverPatch(settings, scope));
+  const reset = async () => {
+    if (!await onChange(serverPatch(settings, scope))) return setError('Не удалось сохранить изменения.');
     setName(shared.displayName); setAbout(shared.about); setCustomStatus(shared.customStatus);
     setAvatar(shared.avatar); setAnimatedAvatar(shared.animatedAvatar); setColor(shared.avatarColor);
     setBanner(shared.banner); setBannerType(shared.bannerType || 'image/webp'); setStatus(shared.profileStatus);

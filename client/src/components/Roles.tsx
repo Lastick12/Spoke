@@ -3,7 +3,7 @@ import { ChevronDown, Crown, HeadphoneOff, MicOff, Volume2 } from 'lucide-react'
 import type {Badge,ParticipantPresence,RoomInfo,ServerSession} from '../types';
 import {AssetImage,Avatar} from './Avatar';
 import {encodedDataUrl,resizeWebP} from '../imageAssets';
-const labels:Record<string,string>={admin:'Администратор',server:'Настройки сервера',roles:'Управление ролями',rooms:'Управление комнатами',invites:'Срок приглашений',journal:'Журнал',move:'Перемещение',disconnect:'Отключение от голоса',mic:'Запрет микрофона',screen:'Запрет показа',kick:'Исключение',ban:'Блокировка',join:'Вход в комнаты',speak:'Микрофон',share:'Показ экрана'};
+const labels:Record<string,string>={admin:'Администратор',server:'Настройки сервера',roles:'Управление ролями',rooms:'Управление комнатами',invites:'Срок приглашений',journal:'Журнал',move:'Перемещение',disconnect:'Отключение от голоса',mic:'Запрет микрофона',screen:'Запрет показа',kick:'Исключение',messages:'Удаление сообщений',ban:'Блокировка',join:'Вход в комнаты',speak:'Микрофон',share:'Показ экрана'};
 export type Run=(cmd:Record<string,unknown>)=>unknown;
 export function badgeColor(p:ParticipantPresence, badges:Badge[],owner:Badge){
  return p.role==='owner'?owner.color:badges.find(b=>p.badges?.includes(b.id)&&b.color)?.color||undefined;

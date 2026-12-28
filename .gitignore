@@ -62,6 +62,7 @@ vc-settings.json
 vc-tls/
 *.p8
 *.crt
+*.spoke
 *.dpapi
 *.private.json
 /.test-runs/

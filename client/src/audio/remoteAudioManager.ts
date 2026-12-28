@@ -63,7 +63,7 @@ export class RemoteAudioManager {
       try {
         await ctxWithSink.setSinkId(deviceId === 'default' ? '' : deviceId);
       } catch (err) {
-        console.warn('[Audio] setSinkId failed:', err);
+        if (deviceId !== 'default') await ctxWithSink.setSinkId('').catch(() => {});
       }
     }
   }

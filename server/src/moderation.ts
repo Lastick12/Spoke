@@ -11,7 +11,7 @@ export function superior(actor: Role, target: Role) {
 export function moderation(config: ServerConfig) {
   const service = new RoomServiceClient('http://127.0.0.1:' + config.livekitPort, config.apiKey, config.apiSecret);
   const verifier = new TokenVerifier(config.apiKey, config.apiSecret);
-  const tickets = new Map<string, { role: Role; id: string; ip: string; name: string; lastSeen: number }>();
+  const tickets = new Map<string, { role: Role; id: string; ip: string; name: string; room: string; lastSeen: number }>();
   const rule = (identity: string) => config.restrictions.find(r => r.identity === identity);
   function applies(identity: string, role: Role) {
     const r = rule(identity);
@@ -28,10 +28,10 @@ export function moderation(config: ServerConfig) {
     ];
     return { canPublish: !!canPublishSources.length, canPublishSources, canSubscribe: true, canPublishData: false };
   }
-  function issue(identity: string, name: string, ip: string, role: Role) {
+  function issue(identity: string, name: string, ip: string, role: Role, room: string) {
     const prev = tickets.get(identity);
     const id = prev?.role === role && prev.ip === ip ? prev.id : randomUUID();
-    tickets.set(identity, { role, id, ip, name, lastSeen: Date.now() });
+    tickets.set(identity, { role, id, ip, name, room, lastSeen: Date.now() });
     return id;
   }
   // Reject previously issued join tokens, including tokens refreshed by the SFU.

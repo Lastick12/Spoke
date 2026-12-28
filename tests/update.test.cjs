@@ -110,6 +110,9 @@ test('apply-update.ps1 survives Electron app.quit, installs patch with Cyrillic 
     fs.writeFileSync(path.join(appDir, 'node_modules', 'keep.txt'), 'kept');
     fs.writeFileSync(stubExe, '@echo off\r\necho RESTARTED > restarted.txt\r\n', 'ascii');
 
+    fs.writeFileSync(path.join(appDir, 'node_modules','replace.txt'), 'old');
+    fs.mkdirSync(path.join(patchSrc, 'node_modules'), { recursive:true });
+    fs.writeFileSync(path.join(patchSrc, 'node_modules','replace.txt'), 'new');
     fs.mkdirSync(path.join(patchSrc, 'dist'), { recursive: true });
     fs.mkdirSync(path.join(patchSrc, 'dist-electron'), { recursive: true });
     fs.writeFileSync(path.join(patchSrc, 'dist', 'index.html'), '<html>1.8.6</html>');
@@ -169,6 +172,7 @@ app.whenReady().then(async () => {
     const updatedInfo = JSON.parse(fs.readFileSync(path.join(appDir, 'dist', 'build-info.json'), 'utf8'));
     assert.equal(updatedInfo.version, '1.8.6');
     assert.equal(fs.readFileSync(path.join(appDir, 'node_modules', 'keep.txt'), 'utf8'), 'kept');
+    assert.equal(fs.readFileSync(path.join(appDir, 'node_modules', 'replace.txt'), 'utf8'), 'new');
     assert.equal(fs.existsSync(zipPath), false, 'Temp zip not cleaned');
     assert.equal(fs.existsSync(cfgPath), false, 'Temp config not cleaned');
     assert.equal(fs.existsSync(psPath), false, 'Temp script not cleaned');

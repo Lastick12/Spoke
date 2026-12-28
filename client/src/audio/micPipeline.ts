@@ -88,6 +88,15 @@ export class MicPipeline {
   private outputDeviceId = 'default';
   private onLevel?: (level: number, speaking: boolean) => void;
 
+  public resume() {
+    if (this.ctx?.state === 'suspended') void this.ctx.resume().catch(()=>{});
+  }
+
+  public inputId(): string | undefined {
+    const track = this.rawStream?.getAudioTracks()[0];
+    return track?.readyState === 'live' ? track.getSettings().deviceId : undefined;
+  }
+
   public isRunning(): boolean {
     return this.ctx !== null && this.rawStream !== null;
   }
@@ -301,8 +310,9 @@ export class MicPipeline {
 
     // Local loopback monitor for mic test: duplicate mono to both L/R channels
     const monitorStereoMerger = ctx.createChannelMerger(2);
-    gateGain.connect(monitorStereoMerger, 0, 0);
-    gateGain.connect(monitorStereoMerger, 0, 1);
+    // Monitoring and publication never share a gate.
+    analyser.connect(monitorStereoMerger, 0, 0);
+    analyser.connect(monitorStereoMerger, 0, 1);
     this.monitorStereoMerger = monitorStereoMerger;
 
     const monitorGain = ctx.createGain();
@@ -313,6 +323,7 @@ export class MicPipeline {
 
     this.gateCurrentlyOpen = false;
     this.lastAboveCloseAt = 0;
+    this.syncTransmission();
     this.startMeterLoop();
     this.applyGate(false);
 
@@ -327,7 +338,7 @@ export class MicPipeline {
       try {
         await ctxWithSink.setSinkId(deviceId === 'default' ? '' : deviceId);
       } catch {
-        // ignore unsupported sink
+        if (deviceId !== 'default') await ctxWithSink.setSinkId('').catch(() => {});
       }
     }
   }
@@ -346,8 +357,8 @@ export class MicPipeline {
 
       const now = performance.now();
       let open = false;
-      if (!this.muted || this.monitorEnabled) {
-        if (this.inputMode === 'ptt' && !this.monitorEnabled) {
+      if (!this.muted && !this.monitorEnabled) {
+        if (this.inputMode === 'ptt') {
           open = this.pttPressed;
         } else {
           // Smooth hysteresis noise gate: open at vadThreshold, close at vadThreshold - 5 with 280ms hold
@@ -370,11 +381,6 @@ export class MicPipeline {
         }
       } else {
         this.gateCurrentlyOpen = false;
-      }
-
-      // Keep local monitor silent while muted
-      if (this.muted && !this.monitorEnabled) {
-        open = false;
       }
 
       this.applyGate(open);
@@ -429,9 +435,22 @@ export class MicPipeline {
         this.monitorGain.gain.setTargetAtTime(this.monitorEnabled ? 1 : 0, now, 0.015);
       }
     }
-    if (params.outputDeviceId !== undefined && params.outputDeviceId !== this.outputDeviceId) {
+    // Block the outgoing track synchronously even while the renderer is throttled.
+    this.syncTransmission();
+    if (params.outputDeviceId !== undefined) {
       this.outputDeviceId = params.outputDeviceId;
       void this.applyOutputSink(this.outputDeviceId);
+    }
+  }
+
+  private syncTransmission() {
+    const blocked = this.muted || this.monitorEnabled || (this.inputMode === 'ptt' && !this.pttPressed);
+    const track = this.destNode?.stream.getAudioTracks()[0];
+    if (track) track.enabled = !blocked;
+    if (blocked && this.gateGain && this.ctx) {
+      this.gateGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.gateGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.gateCurrentlyOpen = false;
     }
   }
 
@@ -488,6 +507,7 @@ export class MicPipeline {
     this.gateGain = null;
     this.monitorStereoMerger = null;
     this.monitorGain = null;
+    this.destNode?.stream.getTracks().forEach(track => track.stop());
     this.destNode = null;
 
     if (this.rawStream) {

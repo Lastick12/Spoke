@@ -133,7 +133,10 @@ export function useServerLibrary(settings: UserSettings, update: (patch: Partial
         <Trash2 size={15}/>{selected.host ? 'Удалить сервер' : 'Забыть сервер'}
       </button>
     </FloatingMenu>}
-    {editing && <HostDialog hostId={editing} onClose={() => edit(undefined)} onStop={async () => {
+    {editing && <HostDialog hostId={editing} onUse={(_,id) => {
+      const entry = entries.get(hostKey(id));
+      if (entry) { edit(undefined); onSelect(entry); }
+    }} onClose={() => edit(undefined)} onStop={async () => {
       const host = hosts.find(h => h.id === editing);
       if (host) onStopped(host);
     }}/>}

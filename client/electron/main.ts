@@ -1,13 +1,15 @@
-import { clipboard } from 'electron';
+import { clipboard, ClipboardItem } from 'electron';
 import {
   app,
   BrowserWindow,
   desktopCapturer,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
   nativeTheme,
+  powerMonitor,
   net,
   protocol,
   session,
@@ -21,6 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { settingsStore } from './settingsStore';
 import { installHost } from './host';
 import { installServerTrust } from './trust';
 import {
@@ -69,6 +72,7 @@ interface TrayState {
 }
 
 let mainWindow: BrowserWindow | null = null;
+const streamWindows = new WeakSet<Electron.WebContents>();
 let tray: Tray | null = null;
 let isQuitting = false;
 let pendingShare: PendingShare | null = null;
@@ -334,8 +338,9 @@ function resolveUiohookKeycode(name: string): number | null {
 }
 
 function registerToggleHotkeys(cfg: HotkeyConfig): { ok: boolean; errors: string[] } {
+  const changedKey = cfg.ptt !== currentHotkeys.ptt;
   currentHotkeys = { ...cfg };
-  if (cfg.inputMode !== 'ptt' && pttPressed) {
+  if ((changedKey || cfg.inputMode !== 'ptt') && pttPressed) {
     pttPressed = false;
     mainWindow?.webContents.send('hotkey:ptt-state', false);
   }
@@ -367,40 +372,10 @@ function registerToggleHotkeys(cfg: HotkeyConfig): { ok: boolean; errors: string
 
   if (cfg.inputMode === 'ptt') {
     initUiohook();
+    if (!uiohookStarted) errors.push('Не удалось включить голос по кнопке. Выберите активацию голосом.');
   }
 
   return { ok: errors.length === 0, errors };
-}
-
-function getSettingsPath(): string {
-  return path.join(app.getPath('userData'), 'vc-settings.json');
-}
-
-function loadSettingsFile(): Record<string, unknown> | null {
-  try {
-    const file = getSettingsPath();
-    if (!fs.existsSync(file)) return null;
-    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
-    if (typeof saved.protectedSettings === 'string') {
-      return JSON.parse(safeStorage.decryptString(Buffer.from(saved.protectedSettings, 'base64')));
-    }
-    return saved;
-  } catch {
-    return null;
-  }
-}
-
-function saveSettingsFile(data: Record<string, unknown>): void {
-  try {
-    const file = getSettingsPath();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows не может защитить настройки.');
-    const protectedSettings = safeStorage.encryptString(JSON.stringify(data)).toString('base64');
-    fs.writeFileSync(file + '.tmp', JSON.stringify({ protectedSettings }), 'utf8');
-    fs.renameSync(file + '.tmp', file);
-  } catch (err) {
-    console.error('[VC] Failed to save settings:', err);
-  }
 }
 
 function createWindow(): void {
@@ -418,7 +393,7 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false, sandbox: true,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
     },
   });
 
@@ -435,6 +410,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.on('will-redirect', event => event.preventDefault());
   mainWindow.webContents.on('did-create-window', win => {
+    streamWindows.add(win.webContents);
     win.removeMenu();
     win.setMenuBarVisibility(false);
     win.webContents.on('will-navigate', event => event.preventDefault());
@@ -485,10 +461,8 @@ function createWindow(): void {
   });
 }
 
-// Allow autoplay audio, prevent background throttling, and enable GPU video encode for smooth 60fps screen share
+// Allow autoplay audio, and enable GPU video encode for smooth 60fps screen share
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-features', 'MediaFoundationVideoEncodeAccelerator,PlatformHEVCEncoderSupport');
 
@@ -506,6 +480,15 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    const releasePtt = () => {
+      pttPressed = false;
+      mainWindow?.webContents.send('hotkey:ptt-state', false);
+    };
+    powerMonitor.on('suspend', releasePtt);
+    powerMonitor.on('resume', () => {
+      releasePtt();
+      mainWindow?.webContents.send('system:wake');
+    });
     const dev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL;
     const trusted = (url: string) => {
       try {
@@ -549,11 +532,15 @@ if (!gotLock) {
     });
 
     const allowed = new Set(['media', 'display-capture', 'audioCapture', 'speaker-selection']);
+    const mayFullscreen = (wc: Electron.WebContents | null) =>
+      isMain(wc) || !!(wc && streamWindows.has(wc) && wc.getURL() === 'about:blank');
     session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      if (permission === 'fullscreen') return callback(details.isMainFrame && mayFullscreen(wc));
       callback(isMain(wc) && details.isMainFrame && allowed.has(permission) &&
         !(permission === 'media' && (!('mediaTypes' in details) || details.mediaTypes?.includes('video'))));
     });
     session.defaultSession.setPermissionCheckHandler((wc, permission, origin, details) => {
+      if (permission === 'fullscreen') return mayFullscreen(wc);
       if (isMain(wc) && allowed.has(permission) && details.mediaType !== 'video') {
         return origin === 'vcapp://app' || origin === 'vcapp://app/' || trusted(origin) ||
           (!!dev && origin === new URL(dev).origin);
@@ -584,7 +571,16 @@ if (!gotLock) {
       if (typeof value !== 'string' || value.length > 16384 || !/^vcs:\/\/[^\s\x00-\x1f]+$/i.test(value)) {
         throw new Error('Некорректное приглашение');
       }
-      clipboard.writeText(value);
+      return clipboard.writeText(value);
+    });
+    handle('app:copy-image', async (_event, value: unknown) => {
+      if (typeof value !== 'string' || value.length > 14 * 1024 * 1024 || !value.startsWith('data:image/png;base64,')) return false;
+      const bytes = Buffer.from(value.slice(22), 'base64');
+      if (bytes.length < 24 || bytes.readUInt32BE(16) > 1600 || bytes.readUInt32BE(20) > 1600) return false;
+      const image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) return false;
+      await clipboard.write([new ClipboardItem({'image/png':new Blob([new Uint8Array(bytes)],{type:'image/png'})})]);
+      return true;
     });
     handle('app:open-external', async (_event, value: unknown) => {
       if (typeof value !== 'string' || value.length > 2048) return false;
@@ -607,19 +603,19 @@ if (!gotLock) {
       const pub = crypto.createPublicKey(key).export({format:'der',type:'spki'});
       return { key, pub, identity: crypto.createHash('sha256').update(pub).digest('hex') };
     }
-    handle('settings:load', () => ({ ...loadSettingsFile(), identity: device().identity }));
+    const settings = settingsStore(app.getPath('userData'));
+    app.on('before-quit', settings.flush);
+    handle('settings:load', () => ({ ...settings.load(), identity: device().identity }));
     handle('device:proof', (_, nonce:string) => {
       if (!/^[a-f0-9]{64}:[a-z0-9.-]{1,253}$/.test(nonce)) throw Error('Invalid challenge');
       const {key,pub}=device();
       return {pub:pub.toString('base64'), proof:crypto.sign(null,Buffer.from('Spoke/1.7/'+nonce),key).toString('base64')};
     });
-    handle('settings:save', (_e, data: Record<string, unknown>) => {
-      saveSettingsFile(data);
-      return true;
-    });
+    handle('settings:save', (_e, data: Record<string, unknown>) => settings.save(data));
 
     handle('hotkeys:update', (_e, cfg: HotkeyConfig) => registerToggleHotkeys(cfg));
     handle('tray:update-state', (_e, nextState: TrayState) => {
+      if (nextState.inVoice !== trayState.inVoice) mainWindow?.webContents.setBackgroundThrottling(!nextState.inVoice);
       trayState = { ...trayState, ...nextState };
       refreshTray();
       return true;
@@ -668,6 +664,21 @@ if (!gotLock) {
       }
       return { version: app.getVersion(), buildId: 'dev', isPackaged: app.isPackaged };
     };
+    handle('app:diagnostics', async (_, stats:Record<string,unknown>, lobby:boolean) => {
+      const field = (key:string, allowed:string[]) => allowed.find(value=>stats?.[key]===value) ?? null;
+      const report = {
+        version:buildInfo().version, windows:os.release(), uptimeSeconds:Math.floor(process.uptime()),
+        lobby:lobby===true, protocol:field('protocol',['UDP','TCP','TURN/TLS']),
+        voice:field('connectionState',['connected','reconnecting','disconnected','connecting']),
+        ...Object.fromEntries(['rttMs','jitterMs','audioLossPct','packetLossPct','videoBitrateKbps'].map(key =>
+          [key, Number.isFinite(stats?.[key]) ? stats[key] : null])),
+      };
+      const target = await dialog.showSaveDialog(mainWindow!,{title:'Сохранить отчёт о связи',
+        defaultPath:'Spoke-network.json',filters:[{name:'Отчёт Spoke',extensions:['json']}]});
+      if (target.canceled || !target.filePath) return false;
+      await fs.promises.writeFile(target.filePath,JSON.stringify(report,null,2));
+      return true;
+    });
     handle('update:get-build-info', buildInfo);
     handle('update:verify', (_, manifest: UpdateManifest) => signedUpdate(manifest, buildInfo()));
     handle('update:check-github', async () => {
@@ -675,7 +686,7 @@ if (!gotLock) {
       try {
         const res = await fetchGithubAsset(net.fetch, GITHUB_MANIFEST_URL, 10000, `Spoke/${localInfo.version}`);
         if (res.status === 404) {
-          return { ok: true, available: false, upToDate: true, latestVersion: localInfo.version };
+          return { ok: false, available: false, error: 'На GitHub не найден файл обновления.' };
         }
         if (!res.ok) {
           return { ok: false, available: false, error: 'Не удалось связаться с GitHub.' };
@@ -728,7 +739,6 @@ if (!gotLock) {
             });
           }
           const buf = await readPatch(res, payload.manifest);
-          await hosting.stopForUpdate();
           const stamp = crypto.randomUUID();
           const zipPath = path.join(os.tmpdir(), `vc-patch-${stamp}.zip`);
           const psPath = path.join(os.tmpdir(), `vc-apply-${stamp}.ps1`);
@@ -750,6 +760,7 @@ if (!gotLock) {
             { encoding: 'utf8', flag: 'wx' },
           );
 
+          await hosting.stopForUpdate();
           const psExe = path.join(
             process.env.SystemRoot || 'C:\\Windows',
             'System32',

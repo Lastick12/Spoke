@@ -191,39 +191,13 @@ test('ephemeral room mini-chat supports text, WebP images, access checks and rat
   const guest = await signed(vc, vc.config.password);
   t.after(() => { host.ws.close(); guest.ws.close(); });
 
-  const wsMsg = (ws) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('chat ws timeout')), 5000);
-    const onMsg = (raw) => {
-      const m = JSON.parse(raw.toString());
-      if (m.type !== 'roomChat') return;
-      clearTimeout(timer);
-      ws.off('message', onMsg);
-      resolve(m.message);
-    };
-    ws.on('message', onMsg);
-  });
-
-  // Invalid image rejected
-  assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', image: 'bm90IGFuIGltYWdl' })).status, 400);
-  // Empty message rejected
-  assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', text: '   ' })).status, 400);
-
-  const incoming = wsMsg(host.ws);
-  const sent = await vc.request('/api/room-chat', {
-    ticket: guest.ticket,
-    roomId: 'main',
-    text: 'Привет https://example.com',
-    image: PROFILE_AVATAR,
-  });
-  assert.equal(sent.status, 200, sent.data.error);
-  const pushed = await incoming;
-  assert.equal(pushed.text, 'Привет https://example.com');
-  assert.equal(pushed.image, PROFILE_AVATAR);
-
-  const hist = await vc.request('/api/room-chat/history', { ticket: host.ticket, roomId: 'main' });
-  assert.equal(hist.status, 200);
-  assert.equal(hist.data.messages.length, 1);
-  assert.equal(hist.data.messages[0].id, pushed.id);
+  // Lobby membership and a reserved slot are both insufficient for chat.
+  const body = { ticket:guest.ticket, roomId:'main', text:'Без голоса' };
+  assert.equal((await vc.request('/api/room-chat', body)).status,403);
+  assert.equal((await vc.request('/api/room-chat/history',body)).status,403);
+  const grant = await vc.request('/api/token',{...body,identity:guest.identity,password:vc.config.password,encryptedMedia:true});
+  assert.equal(grant.status,200);
+  assert.ok([403,503].includes((await vc.request('/api/room-chat',body)).status));
 
   // Closed room denies guest chat access
   assert.equal((await vc.request('/api/manage', { ticket: host.ticket, action: 'create', name: 'Закрытая' })).status, 200);
@@ -236,11 +210,31 @@ test('ephemeral room mini-chat supports text, WebP images, access checks and rat
   assert.equal((await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: closedRoom.id, text: 'secret' })).status, 403);
   assert.equal((await vc.request('/api/room-chat/history', { ticket: guest.ticket, roomId: closedRoom.id })).status, 403);
 
-  // Rate limit kicks in after 6 messages within 5s
-  let limited = false;
-  for (let i = 0; i < 8; i++) {
-    const r = await vc.request('/api/room-chat', { ticket: guest.ticket, roomId: 'main', text: 'msg ' + i });
-    if (r.status === 429) { limited = true; break; }
-  }
-  assert.equal(limited, true, 'expected 429 chat rate limit');
+  const { RoomChatStore } = require('./load-ts.cjs')('server/src/roomChat.ts');
+  const chat = new RoomChatStore();
+  const who = {identity:guest.identity,name:'Гость',canDelete:()=>false};
+  const other = {identity:host.identity,name:'Владелец',canDelete:()=>true};
+  const events=[];
+  const request = (op,body={},actor=who) => chat.run(op,'main',actor,body,event=>events.push(event));
+  assert.equal(request('send',{image:'bm90IGFuIGltYWdl'}).status,400);
+  assert.equal(request('send',{text:'   '}).status,400);
+  const sent = request('send',{text:'Привет https://example.com',image:PROFILE_AVATAR,preview:AVATAR});
+  const id = sent.body.id;
+  assert.equal(events[0].message.text,'Привет https://example.com');
+  assert.equal(events[0].message.image,AVATAR);
+  assert.equal(request('image',{id}).body.image,PROFILE_AVATAR);
+  assert.equal(request('history').body.messages[0].id,id);
+  const reply=request('send',{replyTo:id,text:'@Гость ответ'},other).body.id;
+  assert.equal(request('delete',{id:reply}).status,403);
+  assert.equal(request('reaction',{id,reaction:'👍'},other).status,200);
+  assert.deepEqual(request('history').body.messages[0].reactions['👍'],[other.identity]);
+  assert.equal(request('delete',{id},other).status,200);
+  assert.equal(request('image',{id}).status,404);
+  assert.equal(request('delete',{id:reply},other).status,200);
+  for(let n=0;n<55;n++)request('send',{text:String(n)});
+  assert.equal(request('history').body.messages.length,50);
+  chat.clear('main');
+  assert.equal(request('history').body.messages.length,0);
+  for(let i=0;i<6;i++)assert.equal(chat.allow(who.identity,false),true);
+  assert.equal(chat.allow(who.identity,false),false);
 });

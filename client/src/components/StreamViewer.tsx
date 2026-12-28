@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Maximize2,
+  Maximize2, ZoomIn, ZoomOut,
   Minimize2,
   Volume2,
   VolumeX,
@@ -11,6 +11,7 @@ import {
   Info,
   CornerDownLeft,
 } from 'lucide-react';
+import { useVideoZoom } from './useVideoZoom';
 import type { Track } from 'livekit-client';
 import type { StreamQualityMode } from '../types';
 import { collectVideoTrackTelemetry, type StreamVideoTelemetry } from '../network/transportPatch';
@@ -66,6 +67,8 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toolbarHidden, setToolbarHidden] = useState(false);
+  const zoom = useVideoZoom(videoTrack);
+  const [fsError, setFsError] = useState(false);
   const [fillMode, setFillMode] = useState(false);
   const [poppedOut, setPoppedOut] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -158,9 +161,15 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
         hideTimerRef.current = window.setTimeout(() => setToolbarHidden(true), 2000);
       }
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && document.fullscreenElement === containerRef.current && document.fullscreenElement)
+        void document.exitFullscreen().catch(() => setFsError(true));
+    };
+    document.addEventListener('keydown', escape);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('keydown', escape);
       if (hideTimerRef.current !== null) clearTimeout(hideTimerRef.current);
     };
   }, []);
@@ -174,11 +183,11 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
 
   const toggleFullscreen = async () => {
     if (!containerRef.current) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await containerRef.current.requestFullscreen();
-    }
+    setFsError(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await containerRef.current.requestFullscreen();
+    } catch { setFsError(true); }
   };
 
   const openPopout = () => {
@@ -190,6 +199,7 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
     const win = window.open('', `vc-popout-${Date.now()}`, 'width=1120,height=650');
     if (!win) return;
 
+    if (document.fullscreenElement === containerRef.current && document.fullscreenElement) void document.exitFullscreen();
     const titleText = streamTitle ? `${streamerName} - ${streamTitle}` : `Показ экрана · ${streamerName}`;
     win.document.title = `Spoke - ${titleText}`;
     win.document.head.innerHTML = `<style>
@@ -208,7 +218,7 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
       if (win.document.fullscreenElement) {
         void win.document.exitFullscreen();
       } else {
-        void win.document.documentElement.requestFullscreen();
+        void win.document.documentElement.requestFullscreen().catch(() => { hint.textContent = 'Не удалось открыть полный экран'; });
       }
     });
     const hint = win.document.createElement('div');
@@ -321,9 +331,17 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
             >
               <ExternalLink size={15} />
             </button>
+            {!poppedOut && videoTrack && <>
+              {zoom.scale > 1 && <>
+                <button type="button" className="icon-btn" aria-label="Уменьшить" onClick={() => zoom.change(-.5)}><ZoomOut size={15}/></button>
+                <button type="button" className="zoom-reset" aria-label="Сбросить масштаб" onClick={zoom.reset}>{Math.round(zoom.scale * 100)}%</button>
+              </>}
+              <button type="button" className="icon-btn" aria-label="Увеличить" data-tip="Увеличить · Ctrl + колесо" disabled={zoom.scale >= 4} onClick={() => zoom.change(.5)}><ZoomIn size={15}/></button>
+            </>}
             <button
               type="button"
               className="icon-btn"
+              disabled={poppedOut}
               onClick={() => setFillMode((v) => !v)}
               aria-label={fillMode ? 'По размеру окна' : 'Заполнить кадр'}
               data-tip={fillMode ? 'По размеру окна' : 'Заполнить кадр'}
@@ -334,6 +352,7 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
             <button
               type="button"
               className="icon-btn"
+              disabled={poppedOut}
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Выйти из полного экрана' : 'Во весь экран'}
               data-tip={isFullscreen ? 'Выйти из полного экрана' : 'Во весь экран'}
@@ -359,7 +378,8 @@ export const StreamViewer: React.FC<StreamViewerProps> = ({
         </div>
       </div>
 
-      <div className="stream-video-wrap" onDoubleClick={() => !poppedOut && void toggleFullscreen()}>
+      {fsError && <button className="error-box" onClick={() => setFsError(false)}>Не удалось переключить полный экран. Закрыть</button>}
+      <div className="stream-video-wrap" {...zoom.props} onDoubleClick={() => !poppedOut && void toggleFullscreen()}>
         {devMode && showStats && (
           <div className="stream-stats-hud">
             <div><span>Кодек</span><strong>{telemetry?.codec || '—'}</strong></div>

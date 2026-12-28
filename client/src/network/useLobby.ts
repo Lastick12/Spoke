@@ -1,14 +1,14 @@
+import { roomFeed, emptyFeed } from './roomFeed';
 import { useEffect, useSyncExternalStore, type MutableRefObject } from 'react';
-import type { Badge, ParticipantPresence, RoomChatMessage, RoomInfo, UserSettings } from '../types';
+import type { Badge, ParticipantPresence, RoomInfo, UserSettings } from '../types';
 import { fieldsFor, profileKey, publishProfile } from '../profiles';
-import { asWebSocket, post, type Login } from './endpoints';
+import { asWebSocket, prepareEndpoint, type Login } from './endpoints';
 import { retryDelay } from './policy';
 
 const empty = {
   ownerStyle: {id:'owner', name:'Владелец', color:'#ffcd76', rights:[], separate:true} as Badge,
   users: [] as ParticipantPresence[], badges: [] as Badge[], rooms: [] as RoomInfo[], onlineCount: 0,
-  chatByRoom: {} as Record<string, RoomChatMessage[]>,
-  unreadByRoom: {} as Record<string, number>,
+  feed: emptyFeed,
   move: null as { room: string | null } | null,
   restart: 0, serverName: '', serverIcon: '', limits: { mic: false, screen: false },
   connected: false, problem: '', offlineAt: null as number | null,
@@ -32,39 +32,14 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
     state = { ...state, ...patch };
     listeners.forEach(fn => fn());
   };
+  let loadStats = false;
+  let traffic: {upload:number;download:number;at:number} | undefined;
   let socket: WebSocket | null = null;
   let stop: (() => void) | undefined;
   let publishing = false;
   let dirty = false;
   let abort = new AbortController();
-  let openChatRoomId: string | null = null;
-  const loadedChatRooms = new Set<string>();
-
-  const setOpenChatRoom = (roomId: string | null) => {
-    openChatRoomId = roomId;
-    if (roomId && state.unreadByRoom[roomId]) {
-      const next = { ...state.unreadByRoom };
-      delete next[roomId];
-      update({ unreadByRoom: next });
-    }
-    if (roomId && session.ticket && !loadedChatRooms.has(roomId)) {
-      loadedChatRooms.add(roomId);
-      void post(session.baseUrl, '/api/room-chat/history', {
-        ticket: session.ticket,
-        roomId,
-      }).then((res: { messages?: RoomChatMessage[] }) => {
-        if (!Array.isArray(res.messages)) return;
-        const existing = state.chatByRoom[roomId] || [];
-        const byId = new Map<string, RoomChatMessage>();
-        for (const m of res.messages) byId.set(m.id, m);
-        for (const m of existing) byId.set(m.id, m);
-        const merged = [...byId.values()].sort((a, b) => a.time - b.time).slice(-50);
-        update({ chatByRoom: { ...state.chatByRoom, [roomId]: merged } });
-      }).catch(() => {
-        loadedChatRooms.delete(roomId);
-      });
-    }
-  };
+  const feed = roomFeed(session, identity, value => update({feed:value}));
   const sync = async () => {
     if (!state.connected || socket?.readyState !== WebSocket.OPEN) return;
     announce(socket, login);
@@ -96,11 +71,25 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
     let retry: number | undefined;
     let timer: number | undefined;
     let terminal = false;
-    const base = asWebSocket(session.baseUrl);
+    let selecting = false;
+    let checkWake: (() => void) | undefined;
+    let grace: number | undefined;
     const legacy = session.protocolVersion < 2;
-    const connect = () => {
-      if (!active || terminal || socket) return;
+    const connect = async () => {
+      if (!active || terminal || socket || selecting) return;
       clearTimeout(retry);
+      if (failures && session.savedAddress.startsWith('https://')) {
+        selecting = true;
+        try {
+          const url = await prepareEndpoint({ ...session, address: session.savedAddress });
+          if (!active) return;
+          session.baseUrl = url;
+        } catch {
+          if (active) retry = window.setTimeout(connect, retryDelay(failures++));
+          return;
+        } finally { selecting = false; }
+      }
+      const base = asWebSocket(session.baseUrl);
       const params = legacy ? '?' + new URLSearchParams({
         password: session.password, identity, name: fields().displayName,
       }) : '';
@@ -112,8 +101,11 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
       const finish = (code = 0) => {
         if (!isCurrent()) return;
         socket = null;
+        clearTimeout(grace);
+        checkWake = undefined;
         clearInterval(timer);
         session.ticket = undefined;
+        feed.reset();
         update({ connected: false });
         if(code===4007){
           terminal = true;
@@ -137,13 +129,21 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
         // Windows can report "offline" while LAN or a private tunnel is still available.
         retry = window.setTimeout(connect, retryDelay(failures++));
       };
+      checkWake = () => {
+        if (!isCurrent() || !welcomed || ws.readyState !== WebSocket.OPEN) return;
+        clearTimeout(grace);
+        seen = Date.now();
+        ws.send(JSON.stringify({ type: 'ping', clientTime: seen }));
+        grace = window.setTimeout(() => { if (isCurrent()) { finish(); ws.close(); } }, 3500);
+      };
       timer = window.setInterval(() => {
         if (!isCurrent()) return;
         if (Date.now() - seen > (welcomed ? 20_000 : 10_000)) {
           finish();
           ws.close();
         } else if (welcomed && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping', clientTime: Date.now() }));
+          const rate = loadStats && traffic && Date.now()-traffic.at < 5000 ? {upload:traffic.upload,download:traffic.download} : {};
+          ws.send(JSON.stringify({ type:'ping', clientTime: Date.now(), ...rate }));
         }
       }, 5000);
       ws.onopen = () => {
@@ -158,34 +158,31 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
           const message = JSON.parse(String(event.data));
           if(message.type==='challenge'&&session.secureRoles){
             void window.vcAPI!.prove(message.nonce+':'+(session.fingerprint || new URL(session.savedAddress).hostname)).then(proof=>{
-              if(isCurrent())ws.send(JSON.stringify({type:'hello',identity,password:session.password,name:fields().displayName,status:fields().profileStatus,...proof}));
+              if(isCurrent())ws.send(JSON.stringify({type:'hello',compact:true,identity,password:session.password,name:fields().displayName,status:fields().profileStatus,...proof}));
             }).catch(()=>ws.close(4001));
           }
           if(message.type==='ticket'){
             session.ticket=message.ticket;
-            loadedChatRooms.clear();
-            if (openChatRoomId) setOpenChatRoom(openChatRoomId);
+            loadStats = message.loadStats === true;
+            session.chatVersion = message.roomChatVersion ?? 0;
+            feed.reset();
           }
-          if (message.type === 'roomChat' && message.message?.id && message.message?.roomId) {
-            const msg = message.message as RoomChatMessage;
-            const prev = state.chatByRoom[msg.roomId] || [];
-            if (!prev.some(item => item.id === msg.id)) {
-              const nextList = [...prev, msg].slice(-50);
-              const unread = openChatRoomId === msg.roomId || msg.identity === identity
-                ? state.unreadByRoom
-                : { ...state.unreadByRoom, [msg.roomId]: (state.unreadByRoom[msg.roomId] || 0) + 1 };
-              update({
-                chatByRoom: { ...state.chatByRoom, [msg.roomId]: nextList },
-                unreadByRoom: unread,
-              });
-            }
+          if (['roomChat','chatChanged','chatDeleted'].includes(message.type)) {
+            feed.receive(message);
+            return;
+          }
+          if (message.type === 'speaker') {
+            const change = (p:ParticipantPresence) => p.identity === message.identity ? {...p,speaking:!!message.speaking} : p;
+            update({users:state.users.map(change),rooms:state.rooms.map(r =>
+              r.participants.some(p=>p.identity===message.identity) ? {...r,participants:r.participants.map(change)} : r)});
             return;
           }
           if (message.type === 'move') update({ move: { room: message.room } });
-          if (message.type === 'pong' || message.type === 'state') seen = Date.now();
+          if (message.type === 'pong' || message.type === 'state') { seen = Date.now(); clearTimeout(grace); }
           if (message.type === 'limits') update({ limits: { mic: !!message.mic, screen: !!message.screen } });
           if (message.type !== 'state' || !Array.isArray(message.rooms)) return;
           const first = !welcomed;
+          const previousRoom = state.users.find(p=>p.identity===identity)?.roomId;
           const restarted = first && instance && message.startedAt && message.startedAt !== instance;
           instance = message.startedAt;
           welcomed = true;
@@ -199,32 +196,40 @@ export function createLobby(login: Login, settings: MutableRefObject<UserSetting
             ...(Array.isArray(message.badges) && JSON.stringify(state.badges) !== JSON.stringify(message.badges)
               ? { badges: message.badges } : {}),
             users: Array.isArray(message.users) ? message.users : [],
-            rooms: message.rooms, onlineCount: message.onlineCount ?? 0,
+            rooms: message.compact ? message.rooms.map((r:RoomInfo)=>({...r,
+              participants: message.users.filter((p:ParticipantPresence)=>p.roomId===r.id)})) : message.rooms, onlineCount: message.onlineCount ?? 0,
           });
           if (first) void sync();
+          const myRoom = state.users.find(p=>p.identity===identity)?.roomId;
+          if (myRoom && (first || previousRoom !== myRoom)) void feed.history();
         } catch { /* ignore invalid messages */ }
       };
       ws.onclose = e => finish(e.code);
     };
 
-    const wake = () => { if (!socket) connect(); };
+    const wake = () => { if (!socket) void connect(); else checkWake?.(); };
+    const offWake = window.vcAPI?.onWake?.(wake);
     window.addEventListener('online', wake);
     connect();
     return () => {
       active = false;
+      offWake?.();
+      clearTimeout(grace);
       window.removeEventListener('online', wake);
       clearInterval(timer);
       clearTimeout(retry);
       abort.abort();
       socket?.close();
       socket = null;
+      feed.reset();
       state = { ...state, connected: false };
       session.ticket = undefined;
     };
   }
 
   return {
-    login, sync, setOpenChatRoom,
+    login, sync, feed,
+    measure(upload:number,download:number) { traffic = {upload, download, at:Date.now()}; },
     get socket() { return socket; },
     snapshot: () => state,
     subscribe(fn: () => void) {

@@ -119,7 +119,7 @@ export async function loadUserSettings(): Promise<UserSettings> {
       saved = raw ? (JSON.parse(raw) as StoredUserSettings) : null;
     }
   } catch {
-    saved = null;
+    throw new Error('Не удалось открыть профиль. Проверьте доступ к файлам и учётную запись Windows. Данные не перезаписаны.');
   }
 
   const identity = saved?.identity || makeIdentity();
@@ -154,15 +154,21 @@ export async function loadUserSettings(): Promise<UserSettings> {
   };
 }
 
-export async function saveUserSettings(settings: UserSettings): Promise<void> {
+let persisted = false;
+export async function saveUserSettings(settings: UserSettings, patch: Partial<UserSettings>): Promise<boolean> {
   try {
     if (window.vcAPI) {
-      await window.vcAPI.saveSettings(settings);
-    } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+      // The first save carries all defaults and migrations. Later slider changes
+      // don't copy a background, avatar, banner or sound file through IPC.
+      const ok = await window.vcAPI.saveSettings(persisted ? patch : settings);
+      persisted = ok;
+      return ok;
     }
-  } catch (err) {
-    console.warn('[Settings] Failed to persist:', err);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    return true;
+  } catch {
+    persisted = false;
+    return false;
   }
 }
 

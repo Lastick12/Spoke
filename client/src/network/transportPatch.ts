@@ -111,6 +111,9 @@ export async function collectPeerStats() {
   let protocol: 'UDP' | 'TCP' | 'TURN/TLS' | '—' = '—';
   let rttMs: number | null = null;
   let jitterMs: number | null = null;
+  const videoLoss = new Map<string, number>();
+  let uploadLoss: number | null = null;
+  let upload = 0, download = 0;
   let video = 0, hasVideo = false, lost = 0, total = 0, audioLost = 0, audioTotal = 0;
   for (const pc of [...activePeerConnections]) {
     if (pc.connectionState !== 'connected') continue;
@@ -122,6 +125,17 @@ export async function collectPeerStats() {
       const old = previous.get(pc);
       const next = new Map<string, Counters>();
       for (const stat of report.values()) {
+        // Receiver reports, not the local incoming stream, measure upload loss.
+        if (stat.type === 'remote-inbound-rtp' && stat.kind === 'video') {
+          const sent = report.get(stat.localId);
+          const prev = old?.get(stat.id);
+          next.set(stat.id, { ts: stat.timestamp, bytes: sent?.bytesSent ?? 0, lost: 0, rx: 0 });
+          if (prev && stat.timestamp > prev.ts && sent?.bytesSent > prev.bytes &&
+              Number.isFinite(stat.fractionLost) && stat.fractionLost >= 0) {
+            uploadLoss = Math.max(uploadLoss ?? 0, stat.fractionLost * 100);
+          }
+          continue;
+        }
         const inbound = stat.type === 'inbound-rtp';
         if (!inbound && stat.type !== 'outbound-rtp') continue;
         const now = {
@@ -131,13 +145,17 @@ export async function collectPeerStats() {
         next.set(stat.id, now);
         const prev = old?.get(stat.id);
         if (!prev || now.ts <= prev.ts) continue;
+        const kbps = Math.max(0, now.bytes - prev.bytes) * 8 / (now.ts - prev.ts);
+        if (inbound) download += kbps; else upload += kbps;
         if (stat.kind === 'video' && now.bytes >= prev.bytes) {
-          video += (now.bytes - prev.bytes) * 8 / (now.ts - prev.ts);
+          video += kbps;
           hasVideo = true;
         }
         if (!inbound || now.rx < prev.rx) continue;
         const delta = Math.max(0, now.lost - prev.lost);
         const count = now.rx - prev.rx + delta;
+        if (stat.kind === 'video' && stat.trackIdentifier && count >= 12)
+          videoLoss.set(stat.trackIdentifier, delta * 100 / count);
         lost += delta;
         total += count;
         if (stat.kind === 'audio') {
@@ -150,7 +168,7 @@ export async function collectPeerStats() {
     } catch { /* a track can be closed while getStats is pending */ }
   }
   return {
-    protocol, rttMs, jitterMs,
+    protocol, rttMs, jitterMs, uploadLoss, videoLoss, upload: Math.round(upload), download: Math.round(download),
     packetLossPct: total ? Math.round(lost * 1000 / total) / 10 : null,
     // Ignore tiny DTX samples when deciding to interrupt a call for a transport change.
     audioLossPct: audioTotal >= 25 ? Math.round(audioLost * 1000 / audioTotal) / 10 : null,
@@ -175,6 +193,7 @@ export async function collectVideoTrackTelemetry(
   mediaStreamTrackId: string | undefined,
   isLocal: boolean,
 ): Promise<StreamVideoTelemetry | null> {
+  if (!mediaStreamTrackId) return null;
   const targetType = isLocal ? 'outbound-rtp' : 'inbound-rtp';
 
   for (const pc of activePeerConnections) {
@@ -197,10 +216,6 @@ export async function collectVideoTrackTelemetry(
       report.forEach((stat) => {
         if (stat.type !== targetType || stat.kind !== 'video') return;
         const statObj = stat as Record<string, unknown>;
-        if (!mediaStreamTrackId) {
-          matched = statObj;
-          return;
-        }
         if (!isLocal && statObj.trackIdentifier === mediaStreamTrackId) {
           matched = statObj;
         } else if (isLocal && typeof statObj.mediaSourceId === 'string') {
@@ -208,7 +223,7 @@ export async function collectVideoTrackTelemetry(
             matched = statObj;
           }
         }
-        if (!matched) matched = statObj;
+        // Never show telemetry from an unrelated participant.
       });
 
       if (!matched) continue;
@@ -237,6 +252,7 @@ export async function collectVideoTrackTelemetry(
           }
         }
       }
+      if (!prev && prevTrackBytes.size >= 64) prevTrackBytes.delete(prevTrackBytes.keys().next().value!);
       prevTrackBytes.set(key, { bytes, ts, lost, total });
 
       return {

@@ -1,3 +1,4 @@
+import { NearbyList, ArchiveForm } from './HostTools';
 import { version } from '../../package.json';
 import { HostDialog } from './HostPanel';
 import { SignalScene } from './SignalScene';
@@ -5,12 +6,12 @@ import { Dialog } from './Dialog';
 import { initials, type Library } from './ServerRail';
 import { hostKey, savedKey, sameServer } from '../servers';
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Download, Headphones, Loader2, LockKeyhole,
+import { Radar, FolderOpen, Activity, AlertCircle, Check, ChevronRight, ClipboardPaste, Download, Headphones, Loader2, LockKeyhole,
   Mic, MicOff, MonitorOff, HeadphoneOff, Pencil, PhoneOff, Play, Plus, Pin, Server, Settings, Settings2, Square, Star, Trash2, X } from 'lucide-react';
 import { normalizeServerUrl, parseInviteString } from '../settings';
 import { checkVoice } from '../network/checkVoice';
 import { describeConnectionError, fallbackServers, login, ServerError, type Access, type Login } from '../network/endpoints';
-import type { HostStatus, SavedServer, ServerSession, TransportMode, UpdateManifest, UserSettings } from '../types';
+import type { NearbyServer, HostStatus, SavedServer, ServerSession, TransportMode, UpdateManifest, UserSettings } from '../types';
 import { Avatar } from './Avatar';
 import { ProfileSettings } from './ProfileSettings';
 import { encodedDataUrl } from '../imageAssets';
@@ -19,7 +20,7 @@ interface Props {
   settings: UserSettings;
   allowAutoConnectNow: boolean;
   onSavedChange: (servers: SavedServer[]) => void;
-  onPreferences: (preferences: Partial<UserSettings>) => void;
+  onPreferences: (preferences: Partial<UserSettings>) => Promise<boolean>;
   onConnected: (result: Login, preferences: Partial<UserSettings>, backup: boolean) => void;
   activeSession?: ServerSession | null;
   activeCall?: {
@@ -59,8 +60,11 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
   const [busy, setBusy] = useState<'test' | 'connect' | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const [addMode, setAddMode] = useState<'choice' | 'join' | null>(initialAddOpen ? 'choice' : null);
+  const [nearby,pickNearby]=useState<NearbyServer>();
+  const [addMode, setAddMode] = useState<'choice' | 'join' | 'nearby' | 'restore' | null>(initialAddOpen ? 'choice' : null);
   const [hostDialog, setHostDialog] = useState<string | 'new' | null>(null);
+  const [firstName, setFirstName] = useState('');
+  const [nameError, setNameError] = useState('');
   const [profileOpen, setProfileOpen] = useState(!settings.displayName.trim());
   useEffect(() => {
     if (initialAddOpen) { setAddMode('choice'); onAddOpened(); }
@@ -81,9 +85,11 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
     setNote('');
   }
 
-  function openJoin() {
+  function openJoin(found?:NearbyServer) {
     cancel();
-    setAccess({ address: '', password: '' });
+    pickNearby(found);
+    const saved=found && savedServers.find(s=>s.fingerprint===found.fingerprint);
+    setAccess(saved || { address: '', password: '' });
     setAddMode('join');
     setTimeout(() => addressField.current?.focus(), 0);
   }
@@ -121,6 +127,15 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
     if (kind === 'connect' && !settings.displayName.trim()) {
       setProfileOpen(true);
       return;
+    }
+    if (addMode==='join' && nearby && target===access) {
+      if (nearby.fingerprint!==target.fingerprint) return setError('Вставьте приглашение именно на выбранный сервер.');
+      const url = new URL(normalizeServerUrl(target.address));
+      if (Number(url.port || 443) !== nearby.port) {
+        url.hostname = nearby.address;
+        url.port = String(nearby.port);
+      }
+      target = {...target,address:url.origin,lan:[...new Set([nearby.address,...(target.lan || '').split(',').filter(Boolean)])].slice(0,6).join(',')};
     }
     if (!target.address.trim()) return setError('Вставьте приглашение или укажите адрес.');
     const targetBase = normalizeServerUrl(target.address);
@@ -225,6 +240,7 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
                 Доступно обновление Spoke ({availableUpdate.version},{' '}
                 {(availableUpdate.sizeBytes / 1024 / 1024).toFixed(1)} МБ)
               </strong>
+              {hosts.some(h=>h.phase==='running') && <span>При перезапуске ваши серверы остановятся.</span>}
               <span>{availableUpdate.notes || 'Установите обновление и перезапустите Spoke.'}</span>
             </div>
           </div>
@@ -339,16 +355,28 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
       <section className="modal add-server-dialog">
         <header className="modal-header"><h2 id="dialog-title">Добавить сервер</h2><button className="icon-btn" onClick={() => setAddMode(null)} title="Закрыть"><X size={18}/></button></header>
         <div className="modal-body add-server-options">
-          <button type="button" className="add-choice-join" onClick={openJoin}><span><ClipboardPaste size={21}/></span><strong>Подключиться по приглашению</strong><small>Вставьте ссылку от друга</small><ChevronRight size={18}/></button>
+          <button type="button" className="add-choice-join" onClick={()=>openJoin()}><span><ClipboardPaste size={21}/></span><strong>Подключиться по приглашению</strong><small>Вставьте ссылку от друга</small><ChevronRight size={18}/></button>
+          <button type="button" className="add-choice-nearby" onClick={()=>setAddMode('nearby')}><span><Radar size={21}/></span><strong>Найти в локальной сети</strong><small>Домашняя сеть или общий Wi-Fi</small><ChevronRight size={18}/></button>
+          <button type="button" className="add-choice-restore" onClick={()=>setAddMode('restore')}><span><FolderOpen size={21}/></span><strong>Восстановить сервер</strong><small>Из защищённой копии на этом ПК</small><ChevronRight size={18}/></button>
           <button type="button" className="add-choice-host" onClick={() => { setAddMode(null); setHostDialog('new'); }}><span><Server size={21}/></span><strong>Создать свой сервер</strong><small>Комнаты и участники сохранятся</small><ChevronRight size={18}/></button>
         </div>
       </section>
     </Dialog>}
 
+    {addMode==='nearby' && <Dialog onClose={()=>setAddMode(null)}>
+      <NearbyList saved={savedServers} choose={openJoin} close={()=>setAddMode(null)}/>
+    </Dialog>}
+    {addMode==='restore' && <Dialog onClose={()=>setAddMode(null)}>
+      <section className="modal add-server-dialog">
+        <header className="modal-header"><h2 id="dialog-title">Восстановить сервер</h2><button className="icon-btn" title="Закрыть" onClick={()=>setAddMode(null)}><X size={18}/></button></header>
+        <div className="modal-body"><ArchiveForm close={()=>setAddMode('choice')} restored={id=>{setAddMode(null);setHostDialog(id);}}/></div>
+      </section>
+    </Dialog>}
     {addMode === 'join' && <Dialog onClose={() => { cancel(); setAddMode(null); }}>
       <section className="modal join-dialog">
         <header className="modal-header"><h2 id="dialog-title">Подключение к серверу</h2><button className="icon-btn" onClick={() => { cancel(); setAddMode(null); }} title="Закрыть"><X size={18}/></button></header>
         <div className="modal-body">
+          {nearby && <p className="nearby-note">Выбран сервер «{nearby.name}». {nearby.fingerprint===access.fingerprint?'Доступ проверим при входе.':'Вставьте приглашение от владельца.'}</p>}
           <form className="connect-form" onSubmit={event => { event.preventDefault(); void run('connect'); }}>
             <div className="field">
               <div className="field-row"><label htmlFor="vc-address">Приглашение или адрес</label>
@@ -388,7 +416,21 @@ export const ConnectScreen: React.FC<Props> = ({ settings, allowAutoConnectNow, 
     </Dialog>}
 
     {hostDialog && <HostDialog hostId={hostDialog === 'new' ? undefined : hostDialog} onClose={closeHostDialog} onUse={useHostInvite}/>}
-    {profileOpen && <Dialog onClose={() => { if (settings.displayName.trim()) setProfileOpen(false); }}>
+    {profileOpen && !settings.displayName.trim() && <Dialog onClose={() => undefined}>
+      <form className="modal name-dialog welcome-name" onSubmit={async event => {
+        event.preventDefault();
+        if (!firstName.trim()) return;
+        setProfileOpen(false);
+        if (!await onPreferences({displayName: firstName.trim()})) setNameError('Не удалось сохранить имя на этом компьютере.');
+      }}>
+        <h2 id="dialog-title">Как вас представить?</h2>
+        <p>Друзья увидят это имя в комнатах. Позже его можно изменить для каждого сервера.</p>
+        <input autoFocus aria-label="Ваше имя" placeholder="Ваше имя" maxLength={32} value={firstName} onChange={e=>setFirstName(e.target.value)}/>
+        <button type="submit" className="btn-primary" data-save-profile disabled={!firstName.trim()}>Продолжить</button>
+      </form>
+    </Dialog>}
+    {nameError && <div role="alert" className="error-box">{nameError}</div>}
+    {profileOpen && settings.displayName.trim() && <Dialog onClose={() => setProfileOpen(false)}>
       <section className="modal name-dialog profile-hub-dialog">
         <header className="modal-header"><div><h2 id="dialog-title">Ваш профиль</h2><p>Имя, оформление и статус для серверов Spoke</p></div>
           {settings.displayName.trim() && <button type="button" className="icon-btn" onClick={() => setProfileOpen(false)} title="Закрыть"><X size={18}/></button>}</header>

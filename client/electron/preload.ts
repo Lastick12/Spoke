@@ -17,10 +17,21 @@ export interface DesktopSourceDTO {
 
 import type { HostOptions, HostStatus } from '../src/types';
 const api = {
+  onWake: (cb: () => void) => {
+    const wake = () => cb();
+    ipcRenderer.on('system:wake', wake);
+    return () => { ipcRenderer.removeListener('system:wake', wake); };
+  },
+  hostStats: (id: string) => ipcRenderer.invoke('host:stats', id),
+  discover: () => ipcRenderer.invoke('host:discover'),
+  backupHost: (id: string, password: string) => ipcRenderer.invoke('host:backup', {id, password}),
+  restoreHost: (password: string) => ipcRenderer.invoke('host:restore', password),
+  diagnostics: (stats: object, lobby: boolean) => ipcRenderer.invoke('app:diagnostics', stats, lobby),
   hostNetworks: () => ipcRenderer.invoke('host:networks'),
   prove: (nonce:string) => ipcRenderer.invoke('device:proof',nonce),
   copyInvite: (value: string) => ipcRenderer.invoke('invite:copy', value),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('app:open-external', url),
+  copyImage: (png: string): Promise<boolean> => ipcRenderer.invoke('app:copy-image', png),
   hostStatus: (): Promise<HostStatus[]> => ipcRenderer.invoke('host:status'),
   startHost: (options: HostOptions): Promise<string | undefined> => ipcRenderer.invoke('host:start', options),
   stopHost: (id?: string): Promise<void> => ipcRenderer.invoke('host:stop', id),

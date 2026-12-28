@@ -1,8 +1,12 @@
+import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { archive } from './backup.js';
+import { announceLan } from './discovery.js';
 import fs from 'node:fs';
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import { moderation, superior } from './moderation.js';
 import { digest, expiry, type PresenceStatus, type Role, type Restriction, type StoredProfile } from './config.js';
-import { readAsset, saveAsset, sweepAssets, validateChatWebP } from './assets.js';
+import { RoomChatStore, type ChatInput } from './roomChat.js';
+import { readAsset, saveAsset, sweepAssets } from './assets.js';
 import {rules,rights} from './roles.js';
 import { randomUUID, timingSafeEqual, randomBytes, createPublicKey, verify, createHash } from 'node:crypto';
 import { createServer, isIPv4 } from 'node:net';
@@ -33,17 +37,9 @@ interface ParticipantState {
   speaking: boolean;
 }
 
-interface RoomChatMessage {
-  id: string;
-  roomId: string;
-  identity: string;
-  name: string;
-  time: number;
-  text: string;
-  image?: string;
-}
-
 interface ClientSession {
+  traffic?: { at: number; incoming: number; outgoing: number };
+  compact: boolean;
   initialInvisible?: boolean;
   transfer?:{id:string;code:string;until:number};
   ticket:string;
@@ -137,7 +133,7 @@ async function main(): Promise<void> {
   let stopping = false;
   const stopEarly = (msg: unknown) => { if (msg === 'shutdown') stopping = true; };
   if (embedded) process.on('message', stopEarly);
-  const options = embedded ? await new Promise<{ name: string; password: string; renew?: boolean; resume?: boolean; addresses?: string[]; internet: boolean; upnp: boolean }>(
+  const options = embedded ? await new Promise<{ name: string; password: string; renew?: boolean; resume?: boolean; discoverable?: boolean; addresses?: string[]; internet: boolean; upnp: boolean }>(
     resolve => process.once('message', resolve)) : undefined;
   if (stopping) return process.exit(0);
   const { config, configPath, created: createdHost } = loadOrCreateConfig(baseDir);
@@ -173,30 +169,12 @@ async function main(): Promise<void> {
   const capabilities = {
     protocolVersion: 3, management: true, secureRoles:true,
     encryptedMedia: true,
-    roomChat: true,
-    version: '1.9.1',
+    roomChat: true, roomChatVersion: 2,
+    version: '1.11.0',
     turn: security.turn ? `turns:${security.turn.domain}:${security.turn.port}?transport=tcp` : null,
     tcpPort: config.tcpPort, udpPort: config.udpPort,
   };
-  const MAX_ROOM_CHAT = 50;
-  const MAX_CHAT_IMAGE_TOTAL_BYTES = 12 * 1024 * 1024;
-  const roomMessages = new Map<string, RoomChatMessage[]>();
-  const chatRateMap = new Map<string, { count: number; resetAt: number }>();
-  let totalChatImageBytes = 0;
-
-  function trimChatImages() {
-    if (totalChatImageBytes <= MAX_CHAT_IMAGE_TOTAL_BYTES) return;
-    const withImages: RoomChatMessage[] = [];
-    for (const list of roomMessages.values()) {
-      for (const item of list) if (item.image) withImages.push(item);
-    }
-    withImages.sort((a, b) => a.time - b.time);
-    for (const item of withImages) {
-      if (totalChatImageBytes <= MAX_CHAT_IMAGE_TOTAL_BYTES) break;
-      totalChatImageBytes = Math.max(0, totalChatImageBytes - item.image!.length);
-      delete item.image;
-    }
-  }
+  const chat = new RoomChatStore();
   let nodeIp: string;
   let ipSource: string;
   let lanIpForRouter = '127.0.0.1';
@@ -310,14 +288,25 @@ async function main(): Promise<void> {
     }));
   }
 
-  function broadcastState(): void {
-    for (const session of sessions.values()) {
+  function publishSpeaker(speaker: ClientSession) {
+    const {identity,speaking,roomId} = speaker.state;
+    const hidden = speaker.initialInvisible || config.profiles[identity]?.status === 'invisible';
+    const delta = JSON.stringify({type:'speaker',identity,speaking});
+    for (const s of sessions.values()) {
+      if (s.ws.readyState !== WebSocket.OPEN || (hidden && s !== speaker && (!roomId || s.state.roomId !== roomId))) continue;
+      if (s.compact) s.ws.send(delta);
+      else broadcastState(s);
+    }
+  }
+
+  function broadcastState(only?: ClientSession): void {
+    for (const session of only ? [only] : sessions.values()) {
       if (session.ws.readyState === WebSocket.OPEN) {
         const users=people(session);
         session.ws.send(JSON.stringify({ users,badges:config.badges,ownerStyle:config.ownerStyle,categories:config.categories,
           type: 'state', startedAt,
           serverName: config.serverName, serverIcon:config.serverIcon,
-          rooms: getRoomsSnapshot(users),
+          rooms: session.compact ? config.rooms : getRoomsSnapshot(users), compact: session.compact,
           onlineCount: users.length, expires: config.expires,
         }));
         const r = limits(session.state.identity, session.role);
@@ -560,11 +549,7 @@ async function main(): Promise<void> {
         if(b.action==='delete'){
           if(config.rooms.length===1)return fail('Нужна хотя бы одна комната.');
           config.rooms=config.rooms.filter(r=>r!==room);
-          const dropped = roomMessages.get(room.id);
-          if (dropped) {
-            for (const m of dropped) if (m.image) totalChatImageBytes = Math.max(0, totalChatImageBytes - m.image.length);
-            roomMessages.delete(room.id);
-          }
+          chat.clear(room.id);
           log(actor,'Удалена комната',room.name);
           if((await mod.service.listRooms([room.id])).length)await mod.service.deleteRoom(room.id);
           for(const s of sessions.values())if(s.voice===room.id){s.voice=undefined;s.state.roomId=null;}
@@ -833,84 +818,37 @@ async function main(): Promise<void> {
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/room-chat/history') {
+      const chatRoute = /^\/api\/room-chat(?:\/(history|image|reaction|delete))?$/.exec(url.pathname);
+      if (req.method === 'POST' && chatRoute) {
+        const route = chatRoute[1] || 'send';
         const ip = getRemoteIp(req);
-        const b = await readJsonBody<{ ticket?: string; roomId?: string }>(req);
-        const caller = [...sessions.values()].find(s => sameSecret(b.ticket, s.ticket) && s.ip === ip && s.ws.readyState === WebSocket.OPEN);
-        if (!caller) { recordAuthFailure(ip); sendJson(res, 403, { ok: false, error: 'Войдите на сервер.' }); return; }
+        const b = await readJsonBody<ChatInput>(req, route === 'send' ? 512 * 1024 : 4096);
+        const caller = [...sessions.values()].find(s => s.ip === ip && sameSecret(b.ticket,s.ticket) && s.ws.readyState === WebSocket.OPEN);
+        if (!caller) { sendJson(res,403,{ok:false,error:'Войдите на сервер.'}); return; }
         const room = config.rooms.find(r => r.id === b.roomId);
-        if (!room || (!admit(caller, room) && caller.state.roomId !== room.id)) {
-          sendJson(res, 403, { ok: false, error: 'Нет доступа к комнате.' });
-          return;
+        const deny = () => sendJson(res,403,{ok:false,error:'Чат доступен только участникам звонка.'});
+        if (!room || caller.voice !== room.id) { deny(); return; }
+        const {identity} = caller.state;
+        if (!chat.allow(identity, route === 'history' || route === 'image')) {
+          sendJson(res,429,{ok:false,error:'Подождите несколько секунд и повторите.'}); return;
         }
-        sendJson(res, 200, { ok: true, messages: roomMessages.get(room.id) || [] });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/room-chat') {
-        const ip = getRemoteIp(req);
-        const b = await readJsonBody<{ ticket?: string; roomId?: string; text?: string; image?: string }>(req, 512 * 1024);
-        const caller = [...sessions.values()].find(s => sameSecret(b.ticket, s.ticket) && s.ip === ip && s.ws.readyState === WebSocket.OPEN);
-        if (!caller) { recordAuthFailure(ip); sendJson(res, 403, { ok: false, error: 'Войдите на сервер.' }); return; }
-        const room = config.rooms.find(r => r.id === b.roomId);
-        if (!room || (!admit(caller, room) && caller.state.roomId !== room.id)) {
-          sendJson(res, 403, { ok: false, error: 'Нет доступа к комнате.' });
-          return;
-        }
-        const now = Date.now();
-        const rate = chatRateMap.get(caller.state.identity);
-        if (!rate || now >= rate.resetAt) {
-          chatRateMap.set(caller.state.identity, { count: 1, resetAt: now + 5000 });
-        } else if (rate.count >= 6) {
-          sendJson(res, 429, { ok: false, error: 'Слишком частая отправка сообщений. Подождите пару секунд.' });
-          return;
-        } else {
-          rate.count += 1;
-        }
-        if (chatRateMap.size > 500) {
-          for (const [k, v] of chatRateMap) if (now >= v.resetAt) chatRateMap.delete(k);
-        }
-        const text = typeof b.text === 'string' ? b.text.trim().slice(0, 800) : '';
-        let image: string | undefined;
-        if (typeof b.image === 'string' && b.image) {
-          try {
-            image = validateChatWebP(b.image);
-          } catch (err) {
-            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Некорректное изображение.' });
-            return;
-          }
-        }
-        if (!text && !image) {
-          sendJson(res, 400, { ok: false, error: 'Введите текст или прикрепите изображение.' });
-          return;
-        }
-        const message: RoomChatMessage = {
-          id: randomUUID(),
-          roomId: room.id,
-          identity: caller.state.identity,
-          name: caller.state.name,
-          time: now,
-          text,
-          ...(image ? { image } : {}),
+        // A reservation or an open lobby alone does not grant access to chat.
+        const members = await mod.service.listParticipants(room.id).catch(() => null);
+        if (!members) { sendJson(res,503,{ok:false,error:'Связь с комнатой восстанавливается.'}); return; }
+        const here = new Set(members.map(p=>p.identity));
+        const active = (s: ClientSession) => s.voice === room.id && here.has(s.state.identity)
+          && s.ws.readyState === WebSocket.OPEN && policy(s.state.identity,s.role).allows(room);
+        if (!config.rooms.includes(room) || sessions.get(identity) !== caller || !active(caller)) { deny(); return; }
+        const rights = policy(identity, caller.role);
+        const canDelete = (author:string) => {
+          const role = sessions.get(author)?.role ?? (author === config.ownerId ? 'owner' : 'guest');
+          return rights.can('messages') && rights.rank < policy(author, role).rank;
         };
-        const list = roomMessages.get(room.id) || [];
-        list.push(message);
-        while (list.length > MAX_ROOM_CHAT) {
-          const removed = list.shift();
-          if (removed?.image) totalChatImageBytes = Math.max(0, totalChatImageBytes - removed.image.length);
-        }
-        if (image) {
-          totalChatImageBytes += image.length;
-          trimChatImages();
-        }
-        roomMessages.set(room.id, list);
-        const payload = JSON.stringify({ type: 'roomChat', message });
-        for (const s of sessions.values()) {
-          if (s.ws.readyState === WebSocket.OPEN && (admit(s, room) || s.state.roomId === room.id)) {
-            s.ws.send(payload);
-          }
-        }
-        sendJson(res, 200, { ok: true, message });
+        const result = chat.run(route, room.id, {identity,name:caller.state.name,canDelete}, b, event => {
+          const payload = JSON.stringify(event);
+          for (const s of sessions.values()) if (active(s)) s.ws.send(payload);
+        });
+        sendJson(res,result.status,result.body);
         return;
       }
 
@@ -1059,7 +997,7 @@ async function main(): Promise<void> {
         const at = new AccessToken(config.apiKey, config.apiSecret, {
           identity,
           name: displayName,
-          ttl: '5m', metadata: mod.issue(identity, displayName, ip, role),
+          ttl: '5m', metadata: mod.issue(identity, displayName, ip, role, roomId),
         });
         at.addGrant({
           roomJoin: true,
@@ -1176,11 +1114,11 @@ async function main(): Promise<void> {
       const role = config.ownerId===identity?'owner':roleOf(req.headers['x-vc-password'] ?? hello.password)!;
       const prior = sessions.get(identity) ?? mod.tickets.get(identity);
       if (mod.blocked(identity,ip,role) || (prior && superior(prior.role,role))) return ws.close(4004,'Blocked');
-      registerSession(ws, identity, name, role, ip, hello.status === 'invisible');
+      registerSession(ws, identity, name, role, ip, hello.status === 'invisible', hello.compact === true);
     });
   });
 
-  function registerSession(ws: WebSocket, identity: string, name: string, role: Role, ip: string, initialInvisible: boolean) {
+  function registerSession(ws: WebSocket, identity: string, name: string, role: Role, ip: string, initialInvisible: boolean, compact: boolean) {
 
     // Replace existing session with same identity if reconnecting
     const prev = sessions.get(identity);
@@ -1192,7 +1130,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const session: ClientSession = { role, ip, initialInvisible, ticket:randomUUID(),voice:prev?.voice,
+    const session: ClientSession = { role, ip, initialInvisible, compact, ticket:randomUUID(),voice:prev?.voice,
       ws,
       state: {
         identity,
@@ -1207,7 +1145,20 @@ async function main(): Promise<void> {
       },
     };
     sessions.set(identity, session);
-    ws.send(JSON.stringify({type:'ticket',ticket:session.ticket}));
+    ws.send(JSON.stringify({type:'ticket',ticket:session.ticket,roomChatVersion:2,loadStats:embedded}));
+    // Voice can survive an independent coordinator reconnect. Reconcile only
+    // a known membership confirmed by the media server.
+    const resume = mod.tickets.get(identity);
+    const previousRoom = resume?.room;
+    if (!session.voice && previousRoom && resume) {
+      void mod.service.getParticipant(previousRoom,identity).then(p => {
+        if (sessions.get(identity) !== session || session.voice || mod.tickets.get(identity) !== resume ||
+            p.metadata !== resume.id || !config.rooms.some(r=>r.id===previousRoom && policy(identity,role).allows(r))) return;
+        session.voice = previousRoom;
+        session.state.roomId = previousRoom;
+        broadcastState();
+      }).catch(() => {});
+    }
     console.log(`[Lobby] Подключился: ${name} (${identity})`);
     broadcastState();
 
@@ -1227,9 +1178,15 @@ async function main(): Promise<void> {
           speaking?: boolean;
           name?: string;
           clientTime?: number;
+          upload?: number;
+          download?: number;
         };
 
         if (msg.type === 'ping') {
+          if (embedded && session.voice && typeof msg.upload === 'number' && typeof msg.download === 'number'
+              && [msg.upload,msg.download].every(n => Number.isInteger(n) && n >= 0 && n <= 200_000)) {
+            session.traffic = {at:Date.now(), incoming:msg.upload, outgoing:msg.download};
+          }
           ws.send(JSON.stringify({ type: 'pong', clientTime: msg.clientTime, serverTime: Date.now() }));
           return;
         }
@@ -1243,6 +1200,7 @@ async function main(): Promise<void> {
             presenceCount += 1;
             if (presenceCount > 25) return;
           }
+          const before = {...session.state};
           const prevRoom = session.state.roomId;
           const prevStream = session.state.streaming;
 
@@ -1285,7 +1243,10 @@ async function main(): Promise<void> {
             );
           }
 
-          broadcastState();
+          const changed = (Object.keys(before) as (keyof ParticipantState)[]).filter(k=>before[k]!==session.state[k]);
+          if (changed.length === 1 && changed[0] === 'speaking') {
+            publishSpeaker(session);
+          } else if (changed.length) broadcastState();
         }
       } catch {
         // ignore malformed frames
@@ -1317,6 +1278,10 @@ async function main(): Promise<void> {
     throw err;
   });
 
+  const discoverable = options ? options.discoverable : process.argv.includes('--discoverable');
+  const stopDiscovery = discoverable ? await announceLan(binds.includes('0.0.0.0') ? selectNetworks().map(n=>n.address) : binds,
+    () => ({name:config.serverName, port:config.apiPort, fingerprint:security.fingerprint})) : undefined;
+  if (discoverable && !stopDiscovery) console.warn('Поиск по локальной сети недоступен.');
   const inviteString = security.invite(security.domain || nodeIp, lan);
 
   console.log('');
@@ -1341,6 +1306,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopDiscovery?.();
     console.log('\nОстановка сервера...');
     clearInterval(heartbeat);
     for (const s of sessions.values()) {
@@ -1367,17 +1333,37 @@ async function main(): Promise<void> {
     process.off('message', stopEarly);
     if (stopping || !process.connected) return shutdown();
     process.on('disconnect', () => void shutdown());
-    process.on('message', (message) => { if (message === 'shutdown') void shutdown(); });
+    let cpu = process.cpuUsage(), measured = performance.now();
+    process.on('message', (message) => {
+      if (message === 'shutdown') return void shutdown();
+      if (message !== 'stats' || !embedded || shuttingDown) return;
+      const used = process.cpuUsage(cpu), now = performance.now();
+      const load = Math.round((used.user + used.system) / Math.max(1,now - measured) / 10) / 10;
+      cpu = process.cpuUsage();
+      measured = now;
+      const voice = [...sessions.values()].filter(s=>s.voice);
+      const samples = voice.flatMap(s=>s.traffic && Date.now()-s.traffic.at < 12500 ? [s.traffic] : []);
+      process.send?.({event:'stats',stats:{
+        users:sessions.size, rooms:new Set(voice.map(s=>s.voice)).size, inVoice:voice.length,
+        streams:voice.filter(s=>s.state.streaming).length, uptime:Math.floor((Date.now()-startedAt)/1000),
+        cpu:load, memory:Math.round(process.memoryUsage.rss()/1048576), samples:samples.length,
+        incoming:samples.reduce((n,t)=>n+t.incoming,0), outgoing:samples.reduce((n,t)=>n+t.outgoing,0),
+      }});
+    });
     process.send({ event: 'ready', port: config.apiPort, fingerprint: security.fingerprint,
       ...(embedded ? { invite: inviteString, addresses, publicMode: isPublicMode, name: config.serverName,
         ownerInvite: security.invite(security.domain || nodeIp, lan, config.ownerId ? config.password : config.owner),
         expires: config.expires,
-        warning: !addresses.length && !isPublicMode ? 'Нет активной сети. Доступ только с этого компьютера.' :
+        warning: discoverable && !stopDiscovery ? 'Поиск недоступен. Проверьте подключение к локальной сети.' :
+          !addresses.length && !isPublicMode ? 'Нет активной сети. Доступ только с этого компьютера.' :
           isPublicMode ? 'Проверьте доступ извне. Роутер и брандмауэр могут блокировать вход.' : '' } : {}) });
   }
 }
 
-main().catch((err) => {
+if (!isMainThread && workerData?.type === 'spoke-archive') {
+  try { parentPort!.postMessage(archive(workerData)); }
+  catch { parentPort!.postMessage({ok:false}); }
+} else main().catch((err) => {
   if (process.send && process.connected && process.argv.includes('--embedded')) {
     const message = err?.code === 'EADDRINUSE' ? 'Порт занят. Закройте другой сервер Spoke.' :
       /^(Белый IPv4|Для интернета|Выберите доступную сеть)/.test(err?.message) ? err.message : 'Не удалось запустить сервер. Проверьте сеть и закройте другие серверы Spoke.';

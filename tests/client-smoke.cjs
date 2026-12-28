@@ -166,7 +166,7 @@ async function run() {
     await capture('17-roles');
     console.log('PASS profile, room menu, owner style');
     await click('.manage-tabs button:nth-child(3)');
-    await click('.manage div.manage-tabs button:last-child');
+    await click('.manage .hig-card .segmented button:last-child');
     await until("document.querySelector('.manage p')?.textContent.includes('до отзыва')", 'unlimited');
     await click('.manage .mod-danger');
     await click('.manage .btn-danger');

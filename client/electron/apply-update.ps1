@@ -108,10 +108,29 @@ try {
     }
   }
   Stop-RemainingClientProcesses $exeFull $exeName
-  if ((Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash -ine $ExpectedSha) { throw 'Invalid patch hash' }
-  New-Item -ItemType Directory -Path $next | Out-Null
-  Copy-Item -LiteralPath (Join-Path $AppDir 'node_modules') -Destination $next -Recurse
-  Expand-Archive -LiteralPath $ZipPath -DestinationPath $next -Force
+  # PowerShell may inherit a module path without Microsoft.PowerShell.Utility or Archive.
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $zipStream = [IO.File]::OpenRead($ZipPath)
+  try {
+    $actualSha = [BitConverter]::ToString($sha.ComputeHash($zipStream)).Replace('-', '')
+    if ($actualSha -ine $ExpectedSha) { throw 'Invalid patch hash' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Directory]::CreateDirectory($next) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $AppDir 'node_modules') -Destination $next -Recurse
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+      foreach ($entry in $archive.Entries) {
+        $dest = [IO.Path]::GetFullPath([IO.Path]::Combine($next, $entry.FullName))
+        if (!$dest.StartsWith($next + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected patch entry' }
+        if (!$entry.Name) { continue }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+      }
+    } finally { $archive.Dispose() }
+  } finally {
+    $zipStream.Dispose()
+    $sha.Dispose()
+  }
   foreach ($relative in 'dist\index.html','dist\build-info.json','dist-electron\main.cjs','dist-electron\preload.cjs','package.json') {
     if (!(Test-Path -LiteralPath (Join-Path $next $relative) -PathType Leaf)) { throw "Missing $relative" }
   }

@@ -56,7 +56,7 @@ test('same invite on both networks, wrong local certificate never receives a pas
     queueMicrotask(() => socket.emit('secureConnect'));
     return socket;
   });
-  const trust = installServerTrust({ setCertificateVerifyProc() {} } as any);
+  const trust = installServerTrust({ setCertificateVerifyProc() {} } as any, () => undefined);
   Object.assign(globalThis, { window: { vcAPI: { trustEndpoint: trust.prepare } } });
   t.after(() => Reflect.deleteProperty(globalThis, 'window'));
   const requests: string[] = [];

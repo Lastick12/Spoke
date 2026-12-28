@@ -1,3 +1,4 @@
+import { MicrophoneProfiles, SettingsSearch } from './SettingsSearch';
 import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
 import { X, Mic, Headphones, Wifi, Keyboard, Volume2, SlidersHorizontal, Sparkles, UserRound, Palette, Bell, Download, Loader2, RefreshCw } from 'lucide-react';
@@ -20,7 +21,7 @@ interface SettingsModalProps {
   micTestError: string | null;
   netStats: NetDiagnostics;
   onToggleMicTest: (enabled: boolean) => void;
-  onChange: (patch: Partial<UserSettings>) => void;
+  onChange: (patch: Partial<UserSettings>) => Promise<boolean>;
   onClose: () => void;
   availableUpdate?: UpdateManifest | null;
   updatingApp?: boolean;
@@ -145,6 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   onApplyUpdate,
 }) => {
+  const [report, setReport] = useState('');
   const [tab, setTab] = useState<'audio' | 'hotkeys' | 'network' | 'app' | 'profile' | 'appearance' | 'notifications'>(networkFirst ? 'network' : 'audio');
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
@@ -210,6 +212,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   }, [onToggleMicTest]);
 
+  useEffect(() => {
+    if (tab !== 'audio' && micTestEnabled) onToggleMicTest(false);
+  }, [tab, micTestEnabled, onToggleMicTest]);
+
   const selectedDenoiserMeta = DENOISER_OPTIONS.find((o) => o.value === settings.denoiser);
 
   return (
@@ -220,6 +226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             audio: 'Звук', hotkeys: 'Клавиши', network: 'Связь', app: 'Приложение',
             profile: 'Профиль', appearance: 'Внешний вид', notifications: 'Уведомления',
           }[tab]}</h2>
+          <SettingsSearch select={setTab}/>
           <button className="icon-btn" onClick={onClose} title="Закрыть">
             <X size={18} />
           </button>
@@ -289,6 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 </div>
 
+                <MicrophoneProfiles settings={settings} onChange={onChange}/>
                 {/* Live Mic Test + Noise Gate Meter */}
                 <div className="dsp-box">
                   <div className="field-row">
@@ -314,6 +322,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
                   </div>
 
+                  {micTestEnabled && <small role="status">Во время проверки микрофон слышите только вы.</small>}
                   {micTestError && <div className="error-box">{micTestError}</div>}
 
                   <div className="two-col">
@@ -355,7 +364,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={e => onChange(e.target.checked
                         ? { denoiser: settings.preferredDenoiser ?? 'rnnoise' }
                         : { denoiser: 'off', preferredDenoiser: settings.denoiser === 'off' ? settings.preferredDenoiser : settings.denoiser })} />
-                    <span>Убирать фоновый шум (48 кГц)</span>
+                    <span>Убирать фоновый шум</span>
                   </label>
                 ) : (
                 <label className="field">
@@ -563,7 +572,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <input type="checkbox" checked={settings.voiceOnly} onChange={e => onChange({ voiceOnly: e.target.checked })} />
                     <span>Только голос</span>
                   </label>
-                  <p className="help-text">{settings.devMode ? 'Opus до 20 кбит/с.' : 'Экономит трафик.'} Показ и просмотр экрана отключатся.</p>
+                  <p className="help-text">{settings.devMode ? 'Opus до 24 кбит/с.' : 'Экономит трафик.'} Показ и просмотр экрана отключатся.</p>
                 </div>
                 {!settings.devMode ? (
                   <div className="connection-details">
@@ -597,6 +606,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="help-text">Резерв выбирается звёздочкой при входе. Микрофон на резерве выключен.</p>
                 </div>
                 </>}
+                <div>
+                  <button type="button" className="btn-ghost btn-xs network-export" onClick={async ()=>{
+                    try {setReport(await window.vcAPI!.diagnostics(netStats,lobbyConnected) ? 'Отчёт сохранён.' : '');}
+                    catch {setReport('Не удалось сохранить отчёт. Выберите другую папку.');}
+                  }}><Download size={15}/>Сохранить отчёт о связи</button>
+                  <p className="help-text" role="status">{report || 'Версия приложения, Windows и качество связи. Без имён, адресов, приглашений и сообщений.'}</p>
+                </div>
               </div>
             )}
 
@@ -638,7 +654,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                     <span>Проверять обновления на GitHub</span>
                   </label>
-                  <p className="help-text">
+                  <p data-updates className="help-text">
                     Подписанные патчи загружаются с официального репозитория Spoke. Обновления от подключённого сервера работают независимо.
                   </p>
                   <div className="update-check-row">
@@ -664,6 +680,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span>{updatingApp ? 'Обновление…' : `Обновить до ${availableUpdate.version}`}</span>
                       </button>
                     )}
+                    {availableUpdate && <span className="help-text">При перезапуске встроенные серверы остановятся.</span>}
                     {updateCheckStatus && <span className="update-check-status">{updateCheckStatus}</span>}
                   </div>
                 </div>

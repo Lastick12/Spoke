@@ -61,6 +61,7 @@ export async function login(access: Access, signal?: AbortSignal): Promise<Login
   return {
     hostId: access.hostId,
     session: {
+      chatVersion: data.roomChatVersion || (data.roomChat ? 1 : 0),
       baseUrl, password: access.password, serverName: data.serverName || 'Голосовой сервер',
       fingerprint: access.fingerprint, protocolVersion, turn: secure ? getRelay(data.turn) : null,
       room:access.room,secureRoles:data.secureRoles===true,management: data.management === true, mediaKey: access.mediaKey, role: data.role, guestPassword: data.guestPassword,

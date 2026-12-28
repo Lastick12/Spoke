@@ -10,9 +10,8 @@ import {
   Track,
   ConnectionState,
   DisconnectReason,
-  VideoQuality,
-  VideoPreset,
 } from 'livekit-client';
+import { adaptViewer, setViewerQuality, ScreenBudget, simulcastPresets } from './network/streamQuality';
 import {
   Volume2,
   VolumeX,
@@ -28,6 +27,7 @@ import {
   Plus,
   Trash2,
   Wifi,
+  Gauge,
   Tv,
   LockKeyhole,
   Crown,
@@ -100,6 +100,7 @@ interface AvailableStream {
 }
 
 export const App: React.FC = () => {
+  const [loadError, setLoadError] = useState('');
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const settingsRef = useRef<UserSettings>(DEFAULT_SETTINGS);
@@ -129,7 +130,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const urls = new Set([session?.baseUrl, audioSession?.baseUrl]);
     void window.vcAPI?.retainEndpoints([...urls].filter((url): url is string => !!url));
-  }, [session, audioSession]);
+  }, [session, audioSession, session?.baseUrl, audioSession?.baseUrl]);
   useEffect(() => { setDoNotDisturb(audioProfile.profileStatus === 'dnd'); }, [audioProfile.profileStatus]);
   const [hubOpen, setHubOpen] = useState(false);
   const [hubAddOpen, setHubAddOpen] = useState(false);
@@ -150,13 +151,17 @@ export const App: React.FC = () => {
 
   const [muted, setMuted] = useState(false);
   const [deafened, setDeafened] = useState(false);
+  const pressedRef = useRef(false);
+  const monitoringRef = useRef(false);
+  const micAttempt = useRef(0);
+  const meterAt = useRef(0);
   const [pttPressed, setPttPressed] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
 
   const [micLevel, setMicLevel] = useState(0);
   const [localSpeaking, setLocalSpeaking] = useState(false);
   const [remoteSpeakingMap, setRemoteSpeakingMap] = useState<Record<string, boolean>>({});
-  const [activeDenoiser, setActiveDenoiser] = useState<ActiveDenoiserStatus>('gtcrn');
+  const [activeDenoiser, setActiveDenoiser] = useState<ActiveDenoiserStatus>('off');
   const [micTestEnabled, setMicTestEnabled] = useState(false);
   const [micTestError, setMicTestError] = useState<string | null>(null);
   const [allowAutoConnectNow, setAllowAutoConnectNow] = useState(true);
@@ -184,9 +189,7 @@ export const App: React.FC = () => {
   const [chatOpen, setChatOpen] = useState(false);
   const [streamQualities, setStreamQualities] = useState<Record<string, StreamQualityMode>>({});
   const streamQualitiesRef = useRef<Record<string, StreamQualityMode>>({});
-  const shareAdaptiveRef = useRef<{ baseBps: number; throttled: boolean; highLoss: number; lowLoss: number }>({
-    baseBps: 0, throttled: false, highLoss: 0, lowLoss: 0,
-  });
+  const shareBudget = useRef<ScreenBudget | null>(null);
   const [dragging,setDragging]=useState<{kind:'room';id:string}|{kind:'category';name:string}|ParticipantPresence|null>(null);
   const [management, setManagement] = useState<{tab?:number;room?:string;remove?:RoomInfo; ban?: ParticipantPresence } | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -291,14 +294,13 @@ export const App: React.FC = () => {
       setCustomSounds(loaded.notificationSounds);
       void remoteAudioRef.current.setOutputDevice(loaded.outputDeviceId);
       setSettingsLoaded(true);
-    });
+    }).catch(err => setLoadError(err.message));
   }, []);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
-    setSettings((prev) => {
-      const next: UserSettings = { ...prev, ...patch };
+      const next: UserSettings = { ...settingsRef.current, ...patch };
       settingsRef.current = next;
-      void saveUserSettings(next);
+      setSettings(next);
       if (patch.transportMode !== undefined) {
         setTransportMode(patch.transportMode);
       }
@@ -327,9 +329,11 @@ export const App: React.FC = () => {
           clarityEqEnabled: next.clarityEqEnabled,
         });
       }
-      return next;
-    });
-  }, []);
+      return saveUserSettings(next, patch).then(ok => {
+        if (!ok && settingsRef.current === next) pushToast('Не удалось сохранить настройки. Проверьте место на диске и права записи.', 'error');
+        return ok;
+      });
+  }, [pushToast]);
 
   // Send presence state to coordinator WS
   const sendPresence = useCallback(
@@ -366,7 +370,7 @@ export const App: React.FC = () => {
 
   // Check server for client patch updates upon connecting & every 10 minutes
   useEffect(() => {
-    setAvailableUpdate(null);
+    setAvailableUpdate(prev => prev?.source === 'github' ? prev : null);
     setUpdateError(null);
     if (!session || !session.baseUrl.startsWith('https://') || !window.vcAPI?.getLocalBuildInfo) return;
     let cancelled = false;
@@ -409,7 +413,7 @@ export const App: React.FC = () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [session]);
+  }, [session, session?.baseUrl]);
 
   const checkGithubUpdates = useCallback(async (manual = false) => {
     if (!window.vcAPI?.checkGithubUpdate) return;
@@ -492,13 +496,17 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!settingsLoaded || !window.vcAPI) return;
+    let current = true;
     void window.vcAPI.updateHotkeys({
       mute: settings.muteHotkey,
       deafen: settings.deafenHotkey,
       ptt: settings.pttKey,
       inputMode: settings.inputMode,
-    });
-  }, [settingsLoaded, settings.muteHotkey, settings.deafenHotkey, settings.pttKey, settings.inputMode]);
+    }).then(result => {
+      if (current && !result.ok) pushToast(result.errors.join(' · '), 'error');
+    }).catch(() => { if (current) pushToast('Проверьте назначение клавиш.', 'error'); });
+    return () => { current = false; };
+  }, [pushToast, settingsLoaded, settings.muteHotkey, settings.deafenHotkey, settings.pttKey, settings.inputMode]);
 
   const toggleMute = useCallback(() => {
     if (limitsRef.current.mic) return;
@@ -544,6 +552,7 @@ export const App: React.FC = () => {
     const unsubMute = window.vcAPI.onToggleMute(() => toggleMute());
     const unsubDeafen = window.vcAPI.onToggleDeafen(() => toggleDeafen());
     const unsubPtt = window.vcAPI.onPttState((pressed) => {
+      pressedRef.current = pressed;
       setPttPressed(pressed);
       micPipelineRef.current.updateControls({ pttPressed: pressed });
     });
@@ -641,6 +650,7 @@ export const App: React.FC = () => {
     streamingRef.current = false;
     streamTitleRef.current = null;
     activeShareCodecRef.current = null;
+    shareBudget.current = null;
     setIsStreaming(false);
     const myId = settingsRef.current.identity;
     if (watchedIdsRef.current.has(myId)) {
@@ -673,6 +683,7 @@ export const App: React.FC = () => {
       const room = lkRoomRef.current;
       lkRoomRef.current = null;
 
+      micAttempt.current++;
       if (publishedMicRef.current) {
         try {
           publishedMicRef.current.stop();
@@ -735,6 +746,7 @@ export const App: React.FC = () => {
     async (room: Room) => {
       const cfg = settingsRef.current;
       if (limitsRef.current.mic) return;
+      const job = ++micAttempt.current;
       const prevTrack = publishedMicRef.current;
       if (prevTrack) {
         try {
@@ -742,10 +754,12 @@ export const App: React.FC = () => {
         } catch {
           // ignore
         }
+        if (job !== micAttempt.current) return;
         publishedMicRef.current = null;
       }
-
-      const { track: rawProcessedTrack, activeDenoiser: activeEngine } = await micPipelineRef.current.start({
+      micPipelineRef.current.stop();
+      const pipeline = micPipelineRef.current = new MicPipeline();
+      const { track: rawProcessedTrack, activeDenoiser: activeEngine } = await pipeline.start({
         deviceId: cfg.inputDeviceId,
         outputDeviceId: cfg.outputDeviceId,
         denoiser: cfg.denoiser,
@@ -759,7 +773,9 @@ export const App: React.FC = () => {
         vadThreshold: cfg.vadThreshold,
         onLevel: (lvl, spk) => {
           // Only trigger React state updates for mic meter when Settings modal is open (avoids 33 full-app re-renders/sec during 60fps streams)
-          if (showSettingsModalRef.current) {
+          if (job !== micAttempt.current) return;
+          if (showSettingsModalRef.current && performance.now() - meterAt.current > 65) {
+            meterAt.current = performance.now();
             setMicLevel(lvl);
           }
           if (speakingRef.current !== spk) {
@@ -770,16 +786,17 @@ export const App: React.FC = () => {
         },
       });
 
-      if (lkRoomRef.current !== room || manualLeaveRef.current || limitsRef.current.mic) {
+      if (job !== micAttempt.current || lkRoomRef.current !== room || manualLeaveRef.current || limitsRef.current.mic) {
         rawProcessedTrack.stop();
-        micPipelineRef.current.stop();
+        pipeline.stop();
         return;
       }
       setActiveDenoiser(activeEngine);
       micPipelineRef.current.updateControls({
         muted: mutedRef.current,
-        pttPressed,
-        monitorEnabled: micTestEnabled,
+        pttPressed: pressedRef.current,
+        monitorEnabled: monitoringRef.current,
+        inputMode: settingsRef.current.inputMode,
       });
 
       const localAudio = new LocalAudioTrack(rawProcessedTrack, undefined, false);
@@ -794,14 +811,17 @@ export const App: React.FC = () => {
         audioPreset: { maxBitrate: targetBitrate },
       });
     },
-    [micTestEnabled, pttPressed, sendPresence],
+    [sendPresence],
   );
 
   const startStandaloneMicPreview = useCallback(async () => {
     const cfg = settingsRef.current;
     setMicTestError(null);
+    const job = ++micAttempt.current;
+    micPipelineRef.current.stop();
+    const pipeline = micPipelineRef.current = new MicPipeline();
     try {
-      const { activeDenoiser: activeEngine } = await micPipelineRef.current.start({
+      const { activeDenoiser: activeEngine } = await pipeline.start({
         deviceId: cfg.inputDeviceId,
         outputDeviceId: cfg.outputDeviceId,
         denoiser: cfg.denoiser,
@@ -814,12 +834,18 @@ export const App: React.FC = () => {
         inputMode: cfg.inputMode,
         vadThreshold: cfg.vadThreshold,
         onLevel: (lvl) => {
+          if (job !== micAttempt.current || performance.now() - meterAt.current < 65) return;
+          meterAt.current = performance.now();
           setMicLevel(lvl);
         },
       });
+      if (job !== micAttempt.current || !monitoringRef.current) return pipeline.stop();
       setActiveDenoiser(activeEngine);
-      micPipelineRef.current.updateControls({ monitorEnabled: true, muted: false });
+      pipeline.updateControls({ monitorEnabled: true, muted: false });
     } catch (err) {
+      pipeline.stop();
+      if (job !== micAttempt.current) return;
+      monitoringRef.current = false;
       setMicTestEnabled(false);
       setMicTestError(
         settingsRef.current.devMode && err instanceof Error ? `Не удалось открыть микрофон: ${err.message}` : 'Микрофон недоступен',
@@ -833,6 +859,7 @@ export const App: React.FC = () => {
     if (room && room.state === ConnectionState.Connected) {
       void publishProcessedMic(room).catch((err) => {
         console.error('[Mic] Failed to restart pipeline:', err);
+        setVoiceError('Не удалось переключить микрофон. Проверьте устройство.');
       });
       return;
     }
@@ -844,11 +871,13 @@ export const App: React.FC = () => {
 
   const handleToggleMicTest = useCallback(
     (enabled: boolean) => {
+      if (!enabled && !monitoringRef.current) return;
+      monitoringRef.current = enabled;
       setMicTestEnabled(enabled);
       setMicTestError(null);
       const inVoice = Boolean(lkRoomRef.current && lkRoomRef.current.state === ConnectionState.Connected);
 
-      if (inVoice) {
+      if (publishedMicRef.current || (inVoice && !limitsRef.current.mic && micPipelineRef.current.isRunning())) {
         micPipelineRef.current.updateControls({ monitorEnabled: enabled });
         return;
       }
@@ -856,6 +885,7 @@ export const App: React.FC = () => {
       if (enabled) {
         void startStandaloneMicPreview();
       } else {
+        micAttempt.current++;
         micPipelineRef.current.stop();
         setMicLevel(0);
       }
@@ -871,23 +901,28 @@ export const App: React.FC = () => {
       if (debounceTimer !== null) clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         void remoteAudioRef.current.setOutputDevice(settingsRef.current.outputDeviceId);
+        micPipelineRef.current.resume();
         micPipelineRef.current.updateControls({ outputDeviceId: settingsRef.current.outputDeviceId });
         remoteAudioRef.current.ensureAllPlaying();
 
         const room = lkRoomRef.current;
         if (room && room.state === ConnectionState.Connected) {
-          const micEnded = publishedMicRef.current?.mediaStreamTrack?.readyState === 'ended';
-          if (micEnded || settingsRef.current.inputDeviceId === 'default') {
+          const wanted = settingsRef.current.inputDeviceId;
+          const active = micPipelineRef.current.inputId();
+          if (!active || active !== wanted || wanted === 'default') {
             void publishProcessedMic(room).catch((err) => {
               console.warn('[DeviceChange] Mic re-acquire failed:', err);
+              setVoiceError('Микрофон отключён. Проверьте гарнитуру или выберите другое устройство.');
             });
           }
         }
       }, 700);
     };
+    const offWake = window.vcAPI?.onWake?.(onDeviceChange);
     navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
     return () => {
       if (debounceTimer !== null) clearTimeout(debounceTimer);
+      offWake?.();
       navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
     };
   }, [publishProcessedMic]);
@@ -1247,6 +1282,7 @@ export const App: React.FC = () => {
       mutedRef.current = true;
       setMuted(true);
       micPipelineRef.current.updateControls({ muted: true });
+      micAttempt.current++;
       publishedMicRef.current?.stop();
       publishedMicRef.current = null;
       micPipelineRef.current.stop();
@@ -1275,7 +1311,8 @@ export const App: React.FC = () => {
       const canHotSwap =
         streamingRef.current &&
         Boolean(publishedShareVideoRef.current) &&
-        activeShareCodecRef.current === preset.codec;
+        activeShareCodecRef.current === preset.codec &&
+        shareBudget.current?.preset.resolution === preset.resolution;
 
       if (!canHotSwap) {
         await stopScreenShare();
@@ -1348,41 +1385,21 @@ export const App: React.FC = () => {
           }
         });
 
+        const budget = new ScreenBudget(preset);
+        shareBudget.current = budget;
         if (canHotSwap && publishedShareVideoRef.current) {
           await publishedShareVideoRef.current.replaceTrack(rawVideo, true);
           const sender = publishedShareVideoRef.current.sender;
-          if (sender) {
-            try {
-              const params = sender.getParameters();
-              params.degradationPreference = degradationPref;
-              if (params.encodings && params.encodings.length > 0) {
-                params.encodings[0].maxBitrate = maxBitrateBps;
-                params.encodings[0].maxFramerate = preset.fps;
-              }
-              await sender.setParameters(params);
-            } catch {
-              // ignore non-critical param update failure
-            }
-          }
+          if (sender) await budget.apply(sender);
         } else {
           const localVideo = new LocalVideoTrack(rawVideo, undefined, false);
           publishedShareVideoRef.current = localVideo;
           const useSimulcast = preset.codec !== 'av1';
-          const simulcastLayers: VideoPreset[] = useSimulcast
-            ? (preset.resolution === '720p'
-                ? [new VideoPreset(854, 480, Math.min(900_000, Math.round(maxBitrateBps * 0.45)), Math.min(24, preset.fps))]
-                : [
-                    new VideoPreset(1280, 720, Math.min(2_200_000, Math.round(maxBitrateBps * 0.45)), Math.min(30, preset.fps)),
-                    new VideoPreset(854, 480, 800_000, 15),
-                  ])
-            : [];
-          shareAdaptiveRef.current = { baseBps: maxBitrateBps, throttled: false, highLoss: 0, lowLoss: 0 };
-
           await room.localParticipant.publishTrack(localVideo, {
             source: Track.Source.ScreenShare,
             simulcast: useSimulcast,
             backupCodec: false,
-            ...(useSimulcast ? { screenShareSimulcastLayers: simulcastLayers } : { scalabilityMode: 'L2T2_KEY' }),
+            ...(useSimulcast ? { screenShareSimulcastLayers: simulcastPresets(preset) } : { scalabilityMode: 'L2T2_KEY' }),
             videoCodec: preset.codec,
             degradationPreference: degradationPref,
             screenShareEncoding: {
@@ -1467,8 +1484,7 @@ export const App: React.FC = () => {
     if (!participant) return;
     for (const pub of participant.trackPublications.values()) {
       if (pub.source === Track.Source.ScreenShare) {
-        const quality = mode === 'low' ? VideoQuality.LOW : mode === 'medium' ? VideoQuality.MEDIUM : VideoQuality.HIGH;
-        pub.setVideoQuality(quality);
+        setViewerQuality(pub, mode);
       }
     }
   }, []);
@@ -1499,7 +1515,7 @@ export const App: React.FC = () => {
       videoPub?.setSubscribed(true);
       audioPub?.setSubscribed(true);
       const qMode = streamQualitiesRef.current[stream.identity] || 'auto';
-      videoPub?.setVideoQuality(qMode === 'low' ? VideoQuality.LOW : qMode === 'medium' ? VideoQuality.MEDIUM : VideoQuality.HIGH);
+      if (videoPub) setViewerQuality(videoPub, qMode);
       setWatchedTracksMap((prev) => ({ ...prev, [stream.identity]: videoPub?.track || null }));
 
       if (audioPub?.track?.mediaStreamTrack) {
@@ -1566,6 +1582,7 @@ export const App: React.FC = () => {
     const timer = window.setInterval(async () => {
       const s = await collectPeerStats();
       if (cancelled || lkRoomRef.current?.state !== ConnectionState.Connected) return;
+      callRef.current?.measure(s.upload, s.download);
       setNetStats({
         ...s,
         connectionState: voiceConnState,
@@ -1597,53 +1614,16 @@ export const App: React.FC = () => {
         }
       }
 
-      // Adaptive stream quality: downshift auto-mode viewers and sender bitrate under sustained packet loss
-      if (s.packetLossPct !== null) {
-        if (lkRoomRef.current && watchedIdsRef.current.size > 0) {
-          for (const id of watchedIdsRef.current) {
-            if ((streamQualitiesRef.current[id] || 'auto') !== 'auto') continue;
-            const part = lkRoomRef.current.remoteParticipants.get(id);
-            if (!part) continue;
-            for (const pub of part.trackPublications.values()) {
-              if (pub.source !== Track.Source.ScreenShare) continue;
-              if (s.packetLossPct >= 9) pub.setVideoQuality(VideoQuality.LOW);
-              else if (s.packetLossPct >= 5) pub.setVideoQuality(VideoQuality.MEDIUM);
-              else if (s.packetLossPct < 2) pub.setVideoQuality(VideoQuality.HIGH);
-            }
-          }
-        }
-        const adaptive = shareAdaptiveRef.current;
-        const sender = publishedShareVideoRef.current?.sender;
-        if (streamingRef.current && sender && adaptive.baseBps > 0) {
-          if (s.packetLossPct >= 6) {
-            adaptive.highLoss += 1;
-            adaptive.lowLoss = 0;
-            if (!adaptive.throttled && adaptive.highLoss >= 2) {
-              adaptive.throttled = true;
-              try {
-                const params = sender.getParameters();
-                if (params.encodings?.length) {
-                  params.encodings[0].maxBitrate = Math.max(800_000, Math.round(adaptive.baseBps * 0.65));
-                  await sender.setParameters(params);
-                }
-              } catch { /* ignore */ }
-            }
-          } else if (s.packetLossPct < 2) {
-            adaptive.highLoss = 0;
-            adaptive.lowLoss += 1;
-            if (adaptive.throttled && adaptive.lowLoss >= 6) {
-              adaptive.throttled = false;
-              try {
-                const params = sender.getParameters();
-                if (params.encodings?.length) {
-                  params.encodings[0].maxBitrate = adaptive.baseBps;
-                  await sender.setParameters(params);
-                }
-              } catch { /* ignore */ }
-            }
-          }
+      for (const id of watchedIdsRef.current) {
+        if ((streamQualitiesRef.current[id] || 'auto') !== 'auto') continue;
+        const part = lkRoomRef.current?.remoteParticipants.get(id);
+        if (!part) continue;
+        for (const pub of part.trackPublications.values()) {
+          if (pub.source === Track.Source.ScreenShare) adaptViewer(pub, s.videoLoss);
         }
       }
+      const sender = publishedShareVideoRef.current?.sender;
+      if (streamingRef.current && sender) shareBudget.current?.observe(sender, s.uploadLoss);
     }, 2000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [activeRoomId, voiceConnState, audioConnected, joinVoiceRoom]);
@@ -1661,17 +1641,17 @@ export const App: React.FC = () => {
   }, [settingsLoaded, settings.transportMode, audioSession, joinVoiceRoom]);
 
   // Keep Electron System Tray icon, tooltip, and checkboxes in sync
+  const trayRoomName = audioLobby.rooms.find(r => r.id === activeRoomId)?.name;
   useEffect(() => {
     if (!settingsLoaded || !window.vcAPI) return;
-    const roomObj = audioLobby.rooms.find((r) => r.id === activeRoomId);
     void window.vcAPI.updateTrayState({
       inVoice: Boolean(activeRoomId),
-      roomName: roomObj?.name || null,
+      roomName: trayRoomName || null,
       muted,
       deafened,
       minimizeToTray: settings.minimizeToTray,
     });
-  }, [settingsLoaded, activeRoomId, audioLobby.rooms, muted, deafened, settings.minimizeToTray]);
+  }, [settingsLoaded, activeRoomId, trayRoomName, muted, deafened, settings.minimizeToTray]);
 
   const changeVolume = (kind: 'voice' | 'stream', identity: string, value: number | 'toggle') => {
     const field = kind === 'voice' ? 'userVolumes' : 'streamVolumes';
@@ -1926,11 +1906,12 @@ export const App: React.FC = () => {
   }, [activeRoomBitrate, activeRoomId, voiceConnState, publishProcessedMic]);
 
   useEffect(() => {
-    view?.setOpenChatRoom(!hubOpen && chatOpen && visibleRoomId ? visibleRoomId : null);
-  }, [view, hubOpen, chatOpen, visibleRoomId]);
+    call?.feed.show(activeRoomId, !hubOpen && chatOpen && !!visibleRoomId);
+  }, [call, hubOpen, chatOpen, visibleRoomId, activeRoomId, audioConnected]);
+  useEffect(() => () => call?.feed.show(null,false), [call]);
 
   if (!settingsLoaded) {
-    return <div className="connect-shell">Загрузка...</div>;
+    return <div className="connect-shell">{loadError || "Загрузка…"}</div>;
   }
 
   const settingsModal = showSettingsModal && (
@@ -1946,7 +1927,7 @@ export const App: React.FC = () => {
       activeDenoiser={activeDenoiser}
       micTestEnabled={micTestEnabled}
       micTestError={micTestError}
-      netStats={netStats}
+      netStats={{...netStats, connectionState:voiceConnState}}
       onToggleMicTest={handleToggleMicTest}
       onChange={updateSettings}
       onClose={() => setShowSettingsModal(false)}
@@ -2192,7 +2173,7 @@ export const App: React.FC = () => {
               aria-pressed={settings.voiceOnly}
               title="Экономить трафик и отключить показ и просмотр экрана"
               onClick={() => updateSettings({ voiceOnly: !settings.voiceOnly })}>
-              <Headphones size={14} /> Только голос
+              <Gauge size={15} /> Только голос
             </button>
               </div>
             </div>
@@ -2464,7 +2445,7 @@ export const App: React.FC = () => {
 
           <div className="network-bar">
             {session.mediaKey&&<span className="secure-call" data-tip="Голос и видео зашифрованы" data-tip-pos="bottom"><ShieldCheck size={18} aria-label="Шифрование медиа включено"/></span>}
-            {visibleRoomId && session.ticket && (
+            {visibleRoomId && session.ticket && session.chatVersion === 2 && (
               <button
                 type="button"
                 aria-label="Чат комнаты"
@@ -2475,9 +2456,9 @@ export const App: React.FC = () => {
                 onClick={() => setChatOpen(v => !v)}
               >
                 <MessageSquare size={18} />
-                {!chatOpen && (lobby.unreadByRoom[visibleRoomId] || 0) > 0 && (
+                {!chatOpen && (lobby.feed.unread || 0) > 0 && (
                   <span className="chat-unread-dot">
-                    {lobby.unreadByRoom[visibleRoomId] > 9 ? '9+' : lobby.unreadByRoom[visibleRoomId]}
+                    {lobby.feed.unread > 9 ? '9+' : lobby.feed.unread}
                   </span>
                 )}
               </button>
@@ -2686,14 +2667,19 @@ export const App: React.FC = () => {
             </>
           )}
         </div>
-        {chatOpen && visibleRoomId && currentRoom && session.ticket ? (
+        {chatOpen && visibleRoomId && currentRoom && session.ticket && session.chatVersion === 2 ? (
           <Suspense fallback={null}>
             <RoomChat
               roomId={visibleRoomId}
               roomName={currentRoom.name}
               session={session}
-              messages={lobby.chatByRoom[visibleRoomId] || []}
-              users={users}
+              key={session.ticket + visibleRoomId}
+              self={settings.identity}
+              canRemove={id=>can('messages') && rank < (users.find(p=>p.identity===id)?.rank ?? Infinity)}
+              messages={lobby.feed.messages}
+              historyError={lobby.feed.historyError}
+              retryHistory={()=>void view?.feed.history()}
+              users={currentRoom.participants}
               badges={badges}
               ownerStyle={ownerStyle}
               onClose={() => setChatOpen(false)}

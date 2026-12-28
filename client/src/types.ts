@@ -6,6 +6,7 @@ export type InterfaceTheme = 'dark' | 'light' | 'amoled';
 export type InterfaceDensity = 'comfortable' | 'compact';
 export type NotificationCue = 'join' | 'leave' | 'stream';
 export interface ServerSession {
+  chatVersion?: number;
   secureRoles?:boolean; ticket?:string; room?:string;
   baseUrl: string;
   serverName: string;
@@ -49,6 +50,10 @@ export interface RoomChatMessage {
   time: number;
   text: string;
   image?: string;
+  hasImage?: boolean;
+  expired?: boolean;
+  replyTo?: string;
+  reactions?: Record<string, string[]>;
 }
 
 export interface GithubUpdateCheckResult {
@@ -212,6 +217,7 @@ export interface HostOptions {
   internet?: boolean;
   upnp?: boolean;
   autoStart?: boolean;
+  discoverable?: boolean;
   renew?: boolean;
 }
 
@@ -230,14 +236,26 @@ export interface HostStatus {
   internet?: boolean;
   upnp?: boolean;
   autoStart?: boolean;
+  discoverable?: boolean;
   message?: string;
 }
 
+export interface NearbyServer { name: string; fingerprint: string; address: string; port: number }
+export interface HostStats {
+  users: number; inVoice: number; rooms: number; streams: number; uptime: number;
+  cpu: number; memory: number; incoming: number; outgoing: number; samples: number;
+}
 export interface VcElectronAPI {
+  hostStats: (id: string) => Promise<HostStats | null>;
+  discover: () => Promise<NearbyServer[]>;
+  backupHost: (id: string, password: string) => Promise<boolean>;
+  restoreHost: (password: string) => Promise<string | null>;
+  diagnostics: (stats: NetDiagnostics, lobby: boolean) => Promise<boolean>;
   hostNetworks: () => Promise<{ name: string; address: string; kind: string }[]>;
   prove: (nonce:string) => Promise<{pub:string;proof:string}>;
   copyInvite: (value: string) => Promise<void>;
   openExternal: (url: string) => Promise<boolean>;
+  copyImage: (png: string) => Promise<boolean>;
   hostStatus: () => Promise<HostStatus[]>;
   startHost: (options: HostOptions) => Promise<string | undefined>;
   stopHost: (id?: string) => Promise<void>;
@@ -246,7 +264,7 @@ export interface VcElectronAPI {
   trustEndpoint: (base: string, fingerprint?: string, lan?: string) => Promise<string>;
   retainEndpoints: (urls: string[]) => Promise<void>;
   loadSettings: () => Promise<Partial<UserSettings> | null>;
-  saveSettings: (data: UserSettings) => Promise<boolean>;
+  saveSettings: (data: Partial<UserSettings>) => Promise<boolean>;
   updateHotkeys: (cfg: {
     mute: string;
     deafen: string;
@@ -275,6 +293,7 @@ export interface VcElectronAPI {
   prepareScreenShare: (payload: { sourceId: string; withAudio: boolean }) => Promise<boolean>;
   onToggleMute: (cb: () => void) => () => void;
   onToggleDeafen: (cb: () => void) => () => void;
+  onWake: (cb: () => void) => () => void;
   onPttState: (cb: (pressed: boolean) => void) => () => void;
 }
 

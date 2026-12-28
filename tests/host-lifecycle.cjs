@@ -56,6 +56,10 @@ if (!process.versions.electron) {
 
 const { app, desktopCapturer, nativeImage } = require('electron');
 if (process.env.VC_TEST_MULTI) {
+  require('electron').clipboard.write = async ([item]) => {
+    const blob = await item.getType('image/png');
+    assert.equal(Buffer.from(await blob.arrayBuffer()).readUInt32BE(0),0x89504e47);
+  };
   desktopCapturer.getSources = async () => [{
     id: 'window:1:0', name: 'Тестовое окно', thumbnail: nativeImage.createEmpty(),
   }];
@@ -205,6 +209,14 @@ async function runPhase() {
     row.querySelector('strong')?.textContent === ${JSON.stringify(name)})`;
   const migratedRow = hostRow('Перенесённый сервер');
   await until(`${migratedRow}?.querySelector('.hub-host-action:not(.host-resume):enabled')`, 'rehosted server ready in hub');
+  if (process.env.VC_TEST_MULTI) await js(`(() => {
+    window.testSockets = [];
+    window.WebSocket = new Proxy(window.WebSocket, {construct(target,args) {
+      const sock = Reflect.construct(target,args);
+      if(new URL(sock.url).pathname === '/ws') testSockets.push(sock);
+      return sock;
+    }});
+  })()`);
   await js(`${migratedRow}.querySelector('.hub-host-action').click()`);
   await until("document.querySelector('.app-shell') && document.querySelector('.room-item')", 'enter rehosted server', 30000);
   await until("document.querySelector('.server-sub')?.textContent.includes('В сети')", 'rehosted lobby');
@@ -291,6 +303,113 @@ async function multiServer({ window, js, until, statuses, running, hostRow, seco
   };
   await click('.hub-call-return');
   await opened(names[0]);
+  const before = await js('testPeers.length');
+  const sockets = await js('testSockets.length');
+  await js('testSockets.at(-1).close()');
+  await until('testSockets.length > '+sockets+' && testSockets.at(-1).readyState===1','new control socket');
+  await opened(names[0]);
+  require('electron').powerMonitor.emit('resume');
+  await delay(1100);
+  assert.equal(await js('testPeers.length'),before);
+  await until("(await window.vcAPI.hostStats('default'))?.inVoice===1",'voice restored on live host',9500);
+  console.log('PASS lobby reconnect and resume without interrupting WebRTC');
+  // The fake microphone still publishes a real WebRTC track. The check must
+  // silence the sender without changing the user's mute preference.
+  const mic = "testPeers.flatMap(pc=>pc.getSenders()).find(s=>s.track?.kind==='audio'&&s.track.readyState==='live').track";
+  const sound = async () => {
+    await click('.dock-btns button[aria-label="Настройки"]');
+    await until("document.querySelector('.dsp-box button')", 'sound settings');
+  };
+  await sound();
+  await snapshot('audio');
+  await edit('.settings-find input','отчет');
+  await until("document.querySelector('.settings-find button')","search settings");
+  await click('.settings-find button');
+  await until("document.querySelector('.network-export')","diagnostics");
+  const {dialog} = require('electron');
+  const report = path.join(profile,'report.json');
+  dialog.showSaveDialog = async()=>({canceled:false,filePath:report});
+  await click('.network-export');
+  await until("document.querySelector('.network-settings').textContent.includes('Отчёт сохранён')",'report');
+  const stats = JSON.parse(fs.readFileSync(report,'utf8'));
+  assert.equal(stats.voice,'connected');
+  assert.equal(stats.lobby,true);
+  assert.deepEqual(Object.keys(stats).sort(),['version','windows','uptimeSeconds','lobby','voice','protocol','rttMs','jitterMs','audioLossPct','packetLossPct','videoBitrateKbps'].sort());
+  console.log('PASS settings search and diagnostic export with allowed fields only');
+  await click('.settings-nav button');
+  await click('.dsp-box button');
+  await until("!" + mic + ".enabled", 'test blocks microphone publication', 4000);
+  await click('.dsp-box button');
+  await until(mic + ".enabled", 'return to call after test', 4000);
+  await click('.preferences .modal-header button');
+  await click('.call-actions button');
+  await sound();
+  await click('.dsp-box button');
+  await delay(350);
+  assert.equal(await js(mic + ".enabled"), false);
+  await click('.preferences .modal-header button');
+  await until("!" + mic + ".enabled", 'mute preserved');
+  await click('.call-actions button');
+  await sound();
+  await click('.settings-stack .segmented button:last-child');
+  await until("!"+mic+".enabled",'push-to-talk closed by default');
+  window.webContents.send('hotkey:ptt-state',true);
+  await until(mic+'.enabled','push to talk opens');
+  await click('.dsp-box button');
+  await until("!"+mic+".enabled",'push-to-talk cannot leak mic test');
+  require('electron').powerMonitor.emit('suspend');
+  await click('.dsp-box button');
+  await delay(150);
+  assert.equal(await js(mic+'.enabled'),false);
+  await click('.settings-stack .segmented button:first-child');
+  await until(mic+'.enabled','return to voice activation');
+  await click('.preferences .modal-header button');
+  console.log('PASS isolated microphone test, mute, PTT and release on suspend');
+  await click('.chat-toggle-btn');
+  await until("document.querySelector('.room-chat textarea')",'room chat');
+  const message = async text => {
+    await js(`(() => {
+      const field = document.querySelector('.room-chat textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field, ${JSON.stringify(text)});
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await click('.room-chat-send');
+  };
+  await message('Собираемся в восемь?');
+  await until("document.querySelector('.room-chat-text')",'first message');
+  await click('.chat-buttons [title="Реакция"]');
+  await click('.chat-reactions button');
+  await until("document.querySelector('.chat-reactions [aria-pressed=true]')",'react to message');
+  await click('.chat-buttons [title="Ответить"]');
+  await js(`(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 600; canvas.height = 300;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#3943ab'; ctx.fillRect(0,0,600,300);
+    ctx.fillStyle = 'white'; ctx.font = 'bold 42px sans-serif'; ctx.fillText('Spoke',220,170);
+    const file = new File([await new Promise(r=>canvas.toBlob(r))],'test.png',{type:'image/png'});
+    const dt = new DataTransfer(); dt.items.add(file);
+    document.querySelector('.room-chat').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));
+  })()`);
+  await until("document.querySelector('.room-chat-preview img')",'drag image');
+  await message('Да, сегодня!');
+  await until("document.querySelector('.chat-quote') && document.querySelector('.room-chat-img-btn img')?.naturalWidth===300",'thumbnail and reply',6000);
+  await snapshot('chat');
+  const beforeChatReconnect = await js('testSockets.length');
+  await js('testSockets.at(-1).close()');
+  await until('testSockets.length > '+beforeChatReconnect+' && document.querySelector(".room-chat-img-btn")','restore chat history');
+  await until("(await window.vcAPI.hostStats('default'))?.samples===1",'media stats after reconnect',10500);
+  console.log('PASS live chat recovery and media traffic report');
+  await click('.room-chat-img-btn');
+  await until("document.querySelector('.room-chat-lightbox img')?.naturalWidth===600",'original');
+  await click('.chat-copy');
+  await until("document.querySelector('.chat-copy')?.textContent.includes('Скопировано')",'copy original',4000);
+  await click('.room-chat-lightbox .icon-btn');
+  await click('.chat-buttons [title="Удалить сообщение"]');
+  await click('.chat-confirm button');
+  await until("document.querySelectorAll('.room-chat-msg').length===1",'delete');
+  await click('.chat-toggle-btn');
+  console.log('PASS current room chat, reaction, reply, preview, original, mocked clipboard and delete');
   // The only video source in this test is a tiny generated canvas.
   await js(`(() => {
     const canvas = document.createElement('canvas');
@@ -310,6 +429,24 @@ async function multiServer({ window, js, until, statuses, running, hostRow, seco
   await until("!document.querySelector('.share-audio-box input:checked')", 'test without desktop audio');
   await click('.modal-footer .btn-primary');
   await until("document.querySelector('.share-action[aria-pressed=true]')", 'start virtual screen');
+  await click('.stream-banner .btn-primary');
+  await until("document.querySelector('.stream-stage video')", 'viewer');
+  await click('.stream-stage [aria-label="Увеличить"]');
+  await until("document.querySelector('.zoom-reset')?.textContent==='150%'", 'zoom');
+  await click('.zoom-reset');
+  await click('.stream-stage [aria-label="Во весь экран"]');
+  await until("document.fullscreenElement?.classList.contains('stream-stage')", 'fullscreen', 5000);
+  await delay(350);
+  window.webContents.sendInputEvent({type:'keyDown', keyCode:'Escape'});
+  window.webContents.sendInputEvent({type:'keyUp', keyCode:'Escape'});
+  await until("!document.fullscreenElement", 'exit via Escape', 3500);
+  await delay(350);
+  await js("document.querySelector('.stream-video-wrap').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+  await until("document.querySelector('.is-fullscreen')", 'double click', 3500);
+  await click('.stream-stage [aria-label="Выйти из полного экрана"]');
+  await until("!document.fullscreenElement", 'restore');
+  await click('.stream-banner button');
+  console.log('PASS fullscreen, Escape, double click, zoom and restore');
   await hub();
   const peers = await js("testPeers.length");
   assert.ok(peers > 0);
@@ -386,6 +523,16 @@ async function multiServer({ window, js, until, statuses, running, hostRow, seco
   assert.equal(await js("Math.round(document.querySelector('.rail-indicator').getBoundingClientRect().top)"),
     await js("Math.round(document.querySelector('.server-home').getBoundingClientRect().top + 6)"));
   const last = (await statuses()).find(s=>s.name===names[4]);
+  const archive = path.join(profile,'test.spoke');
+  dialog.showSaveDialog = async()=>({canceled:false,filePath:archive});
+  dialog.showOpenDialog = async()=>({canceled:false,filePaths:[archive]});
+  await js('window.vcAPI.stopHost('+JSON.stringify(last.id)+')');
+  await until(`(await window.vcAPI.hostStatus()).find(h=>h.id===${JSON.stringify(last.id)})?.phase==='idle'`,'stopped for export');
+  const pwd = JSON.stringify(require('crypto').randomBytes(18).toString('hex'));
+  assert.ok(await js(`window.vcAPI.backupHost(${JSON.stringify(last.id)},${pwd})`));
+  assert.ok(!fs.readFileSync(archive).includes(Buffer.from(last.name)));
+  await assert.rejects(js('window.vcAPI.restoreHost("intentionally-wrong")'), /пароль/);
+  await assert.rejects(js(`window.vcAPI.restoreHost(${pwd})`),/уже есть/);
   await js(`${hostRow(last.name)}.querySelector('.host-delete').click()`);
   await snapshot('delete');
   await click('.host-delete-confirm');
@@ -393,6 +540,15 @@ async function multiServer({ window, js, until, statuses, running, hostRow, seco
   await until("document.querySelectorAll('.rail-server').length===4", 'unpin deleted host');
   assert.equal(fs.existsSync(path.join(profile,'hosts',last.id)), false);
   assert.ok(!(await js('window.vcAPI.loadSettings()')).savedServers.some(s=>s.hostId===last.id));
+  const imported = await js(`window.vcAPI.restoreHost(${pwd})`);
+  const copy=(await statuses()).find(h=>h.id===imported);
+  assert.ok(copy.id!==last.id && copy.name===last.name && !copy.internet && !copy.autoStart && copy.phase==='idle');
+  await js(`window.vcAPI.startHost({id:${JSON.stringify(imported)},resume:true})`);
+  await until(running(imported),'restart imported host');
+  const restarted=(await statuses()).find(h=>h.id===imported);
+  assert.ok(restarted.fingerprint===last.fingerprint && new URL(restarted.invite).hash===new URL(last.invite).hash &&
+    new URL(restarted.invite).searchParams.get('p')===new URL(last.invite).searchParams.get('p'));
+  console.log('PASS encrypted backup, bad password, duplicate refusal, restore and original invitations');
   await railClick(names[2]);
   await opened(names[2]);
   assert.equal(await js('testPeers.length'),peers);

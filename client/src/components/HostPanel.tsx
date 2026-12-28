@@ -1,3 +1,4 @@
+import { ArchiveForm } from './HostTools';
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Check, Copy, Loader2, Play, Plus, Server, Settings2, X } from 'lucide-react';
 import { Dialog } from './Dialog';
@@ -37,6 +38,31 @@ function phaseLabel(host: HostStatus) {
   return host.autoStart ? 'Автозапуск включён' : 'Остановлен';
 }
 
+function LoadPanel({id}:{id:string}) {
+  const [stats,set] = useState<import('../types').HostStats|null>(null);
+  useEffect(()=>{
+    let active=true;
+    const refresh = async () => {
+      if (document.hidden) return;
+      const next = await window.vcAPI!.hostStats(id).catch(()=>null);
+      if (active) set(next);
+    };
+    void refresh();
+    const timer=setInterval(refresh,5000);
+    return ()=>{active=false;clearInterval(timer);};
+  },[id]);
+  if (!stats) return null;
+  const rate = (v:number) => v>=1000 ? (v/1000).toFixed(1)+' Мбит/с' : v+' кбит/с';
+  return <div className="host-stats">
+    <strong>В сети {stats.users} · В голосе {stats.inVoice} · Демок {stats.streams}</strong>
+    <small>Занято комнат {stats.rooms} · Работает {Math.floor(stats.uptime/3600)} ч {Math.floor(stats.uptime/60)%60} мин</small>
+    <small title="Оценка по данным подключённых клиентов. Без служебного трафика.">{stats.samples ?
+      'Медиа · приём '+rate(stats.incoming)+' · отдача '+rate(stats.outgoing)+' ('+stats.samples+'/'+stats.inVoice+')' :
+      stats.inVoice ? 'Собираю данные о трафике…' : 'Нет активных разговоров'}</small>
+    <small title="Процесс управления сервером, без LiveKit">Управление · {stats.cpu}% ядра · {stats.memory} МБ</small>
+  </div>;
+}
+
 function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
   host?: HostStatus;
   isNew: boolean;
@@ -54,7 +80,9 @@ function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
   const [selected, setSelected] = useState<string[]>(host?.selectedNetworks || []);
   const [internet, setInternet] = useState(host?.internet === true);
   const [upnp, setUpnp] = useState(host?.upnp !== false);
+  const [discoverable, setDiscoverable] = useState(host?.discoverable === true);
   const [autoStart, setAutoStart] = useState(host?.autoStart === true);
+  const [backup,setBackup] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
@@ -75,12 +103,12 @@ function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
     return () => { active = false; };
   }, [api, running, busy]);
 
-  const submit = async () => {
+  const submit = async (publicAccess = internet) => {
     setError('');
     try {
       const id = await api.startHost({
         id: host?.id, name: name.trim() || 'Мой сервер', password, renew,
-        addresses: manual ? selected : undefined, internet, upnp: internet && (!manual || upnp), autoStart,
+        addresses: manual ? selected : undefined, internet: publicAccess, upnp: publicAccess && (!manual || upnp), autoStart, discoverable,
       });
       setPassword('');
       setRenew(false);
@@ -110,6 +138,7 @@ function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
         <div className="host-state"><i className="dot-online"/>Сервер работает</div>
         <p className="help-text">{host.publicMode ? 'Доступ из интернета включён.' : 'Доступ из интернета выключен.'}
           {' '}Сервер продолжит работать в свёрнутом окне и остановится при полном выходе из Spoke.</p>
+        <LoadPanel id={host.id}/>
         {host.expires !== undefined && <p className="help-text">{host.expires ? 'Вход до ' + new Date(host.expires).toLocaleString('ru-RU') : 'Бессрочные приглашения'}. Срок можно изменить в управлении сервером.</p>}
         {host.warning && <p className="host-warning">{host.warning}</p>}
         {confirm ? <>
@@ -129,7 +158,7 @@ function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
           </div>
           <button className="link-btn host-stop" onClick={() => setConfirm(true)}>Остановить сервер</button>
         </>}
-      </> : <form className="host-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      </> : backup && host ? <ArchiveForm id={host.id} close={()=>setBackup(false)}/> : <form className="host-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
         {!isNew && <div className="host-saved-note"><Check size={15}/>Настройки и участники сохранены. Пароль вводить снова не нужно.</div>}
         <label className="field"><span>Название</span>
           <input type="text" maxLength={48} value={name} onChange={event => setName(event.target.value)} placeholder="Мой сервер"/>
@@ -162,12 +191,17 @@ function HostEditor({ host, isNew, onCreated, onClose, onUse, onStop }: {
         {internet && <p className="help-text">Нужен публичный адрес. {(!manual || upnp) && 'Spoke попробует открыть порты на роутере до остановки сервера.'}</p>}
         {manual && internet && <label className="checkbox-row"><input type="checkbox" checked={upnp}
           onChange={event => setUpnp(event.target.checked)}/>Открывать порты через UPnP</label>}
+        <label className="checkbox-row" title="Видно название сервера. Для входа по-прежнему нужно приглашение."><input type="checkbox" checked={discoverable}
+          onChange={event => setDiscoverable(event.target.checked)}/>Показывать сервер в поиске по локальной сети</label>
         <label className="checkbox-row"><input className="host-autostart" type="checkbox" checked={autoStart}
           onChange={event => setAutoStart(event.target.checked)}/>Запускать вместе со Spoke</label>
         {host?.message && <div className="error-box">{host.message}</div>}
+        {host?.message && internet && !!networks.length && <button type="button" className="btn-ghost"
+          onClick={() => {setInternet(false); void submit(false);}}>Запустить без интернета</button>}
         <button type="submit" className="btn-primary host-start" disabled={manual && !selected.length}>
           <Play size={16}/>{isNew ? 'Создать и запустить' : 'Сохранить и запустить'}
         </button>
+        {!isNew && host?.fingerprint && <button className="link-btn host-backup" type="button" onClick={()=>setBackup(true)}>Создать резервную копию</button>}
       </form>}
       {error && <div className="error-box">{error}</div>}
     </div>
